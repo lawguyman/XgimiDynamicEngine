@@ -1,4 +1,4 @@
-# XGIMI Dynamic Engine (`v1.1.2`) — XGIMI Titan Noir
+# XGIMI Dynamic Engine (`v1.2.0`) — XGIMI Titan Noir
 
 Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardware Dynamic Gamma LUT (`0..4095`)**, and **immediate Fade-to-Black (FFTB) laser blackout** for the **XGIMI Titan Noir** (`H0063` / MediaTek MT9655 / Android 14), supporting both **SDR** and **HDR10**.
 
@@ -23,6 +23,10 @@ Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardwa
    - **Zero-debounce wake** at `3/1000` on the first non-black or subtitle pixel + `1.5 s` stale-frame failsafe.
 4. **Over-Video Top Telemetry HUD & Quick-Tune Sidebar**
    - Open live controls over Kodi, HDMI, or streaming apps using **`2x Shortcut (Star)`**, **`2x Mute`** (automatically unmuting audio), **`Hold Menu / Gear / Info`**, or **`Hold Back`**.
+5. **PIN-Protected Phone / Tablet Web Remote (`http://<PROJECTOR_IP>:8787`)**
+   - Log in from any phone or tablet browser on your LAN using the **6-digit random PIN** displayed in the TV app screen.
+   - Adjust all engine controls live, monitor real-time telemetry (`SDR/HDR`, laser level, LUT gain, APL / P99.5, FFTB state), toggle the Engine ON/OFF, or rotate the Web PIN from the TV to immediately invalidate all active browser sessions.
+   - Built on an embedded zero-dependency Java HTTP server with constant-time PIN verification (`MessageDigest.isEqual`), 5-attempt 60-second IP lockout (`HTTP 429`), and `HttpOnly; SameSite=Strict` session cookies (up to 16 concurrent sessions, 24h TTL).
 
 ---
 
@@ -38,21 +42,21 @@ Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardwa
    - Make sure **ADB** (`adb.exe`) is installed (download [Android Platform-Tools](https://developer.android.com/tools/releases/platform-tools) and add to `PATH` or drop `adb.exe` + its DLLs into the unzipped installer folder).
 
 ### Install Steps
-1. Download and **unzip** `XgimiDynamicEngine-v1.1.2-InstallPackage.zip`.
+1. Download and **unzip** `XgimiDynamicEngine-v1.2.0-InstallPackage.zip`.
 2. Double-click **`Install.bat`** (or run `.\Install-XgimiTitanNoir.ps1` in PowerShell).
 3. Enter your Titan Noir's **IP address** when prompted (and accept the **"Allow USB debugging?"** prompt on the projector screen).
 4. The script automatically:
    - Removes any legacy `com.xgimi.eblcontrol` app if present (so it doesn't compete for `VSSCapture` or laser control)
-   - Installs **`XgimiDynamicEngine-v1.1.2.apk`**
+   - Installs **`XgimiDynamicEngine-v1.2.0.apk`**
    - Grants **Overlay (`SYSTEM_ALERT_WINDOW`)** and Android 14 package + UID **Restricted Settings (`ACCESS_RESTRICTED_SETTINGS`)**
    - Enables and verifies the **`RemoteHotkeyService`** accessibility service cleanly
-   - Launches the app so you can toggle **Engine: ON**
+   - Launches the app so you can toggle **Engine: ON** and view your **Web Remote URL + 6-digit PIN**
 
 ### Manual ADB Install (Optional)
 ```powershell
 adb connect <PROJECTOR_IP>:5555
 adb -s <PROJECTOR_IP>:5555 uninstall com.xgimi.eblcontrol
-adb -s <PROJECTOR_IP>:5555 install -r XgimiDynamicEngine-v1.1.2.apk
+adb -s <PROJECTOR_IP>:5555 install -r XgimiDynamicEngine-v1.2.0.apk
 adb -s <PROJECTOR_IP>:5555 shell appops set com.xgimi.dynamicengine SYSTEM_ALERT_WINDOW allow
 adb -s <PROJECTOR_IP>:5555 shell appops set --uid com.xgimi.dynamicengine SYSTEM_ALERT_WINDOW allow
 adb -s <PROJECTOR_IP>:5555 shell appops set com.xgimi.dynamicengine ACCESS_RESTRICTED_SETTINGS allow
@@ -80,6 +84,8 @@ Open the Quick-Tune Sidebar over video with **`2x Shortcut (Star)`**, **`2x Mute
 | **FFTB Sensitivity** | `Strict`, `Balanced`, `Video Black`, `Aggressive` | `Video Black` | Black threshold & non-black pixel tolerance (`Video Black` handles slight movie noise cleanly). |
 | **FFTB Fade** | `Instant`, `Fast`, `Cinema`, `Slow` | `Cinema` | Laser fade-out / wake speed (`0 ms`, `300 ms`, `650 ms`, `1200 ms`). |
 | **Top HUD Overlay** | `ON` / `OFF` | `ON` | Single-line live telemetry bar (`Signal | APL / P99.5 | Laser | LUT Gain | FFTB`), excluded from capture analysis. |
+| **Phone/Tablet Web UI** | `ON` / `OFF` | `ON` | Runs the LAN remote server on port `8787` (`http://<PROJECTOR_IP>:8787`), even while the main PQ engine is `OFF`. |
+| **Rotate Web PIN** | Action button | Random 6-digit | Generates a fresh 6-digit `SecureRandom` PIN and immediately logs out all active phone/tablet browser sessions. |
 
 ---
 
