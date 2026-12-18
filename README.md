@@ -1,32 +1,33 @@
-# XGIMI Dynamic Engine (`v1.2.0`) — XGIMI Titan Noir
+# XGIMI Dynamic Engine (`v1.4.2`) — XGIMI Titan Noir
 
-Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardware Dynamic Gamma LUT (`0..4095`)**, and **immediate Fade-to-Black (FFTB) laser blackout** for the **XGIMI Titan Noir** (`H0063` / MediaTek MT9655 / Android 14), supporting both **SDR** and **HDR10**.
+Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardware Dynamic Gamma LUT (`0..4095`)**, **immediate Fade-to-Black (FFTB) laser blackout**, **independent SDR & HDR10 profiles**, and a **LAN Web Remote with Live Histogram Video & Interactive EOTF/Gamma Graph** for the **XGIMI Titan Noir** (`H0063` / MediaTek MT9655 / Android 14).
 
-- **100% RAM-only hardware writes** — zero flash/NVRAM wear (`bSave=false` laser writes and pure RAM `MI_DISP_SetPictureParam` 256-pt LUT writes). Turning the engine off or uninstalling restores 100% factory laser and neutral identity LUT.
+- **100% RAM-only hardware writes** — zero flash/NVRAM wear (`bSave=false` laser writes and pure RAM `disp_set_gamma_curve` 256-pt LUT writes). Disabling, bypassing, or uninstalling restores 100% factory laser and neutral identity LUT.
 - **No Shizuku or root required** — runs natively as a foreground Android service and survives reboots cleanly.
 - **One-click Windows installer & uninstaller included** (`Install.bat` / `Uninstall.bat`).
 
 ---
 
-## Key Features
+## Key Features (`v1.4.2`)
 
-1. **Joint Fine Laser (`3..1000`) + 256-Point 12-Bit Hardware Dynamic Gamma (SDR & HDR10)**
-   - **Luminance-Invariant Compensation:** Drops laser output on dark scenes while reshaping the MT9655 hardware 256-point 12-bit LUT in ~0.6 ms so faces and midtones keep full brightness while the black floor drops proportionally.
-   - **C1-Continuous Highlight Shoulder:** Smooth rational roll-off above your chosen `Highlight Knee` (`65%`, `75%`, `85%`) up to `4095` — preventing hard clipping and banding on stars, candles, and HDR speculars.
-   - **Dark-Toe Shadow Detail (`Off / Low / Med / High`):** Gently separates near-black detail (`< 14%`) while strictly pinning code `0 -> 0` (zero black-floor lift).
-   - **Phase-Aligned Commits:** Updates laser first and commits the matching 256-pt LUT immediately so transitions are dip-free and flash-free.
-2. **Pre-LUT Anti-Pump Scene Analysis (`VSSCapture`)**
-   - Captures pre-LUT decoded video frames (`MON_OUT` with `MAIN` fallback) so LUT changes never feed back into scene detection.
-   - Automatic symmetric letterbox cropping, subtitle strip isolation (`14%` bottom mask, never masked from FFTB), 2-frame shot-cut confirmation (rejects single-frame lightning/muzzle flashes), and `±2.5%` hysteresis deadband.
-3. **Immediate FFTB (Full-Frame Total Blackout)**
-   - Triggers on the **1st detected pure-black frame** (`FFTB_ENTRY_FRAMES = 1`) with smooth perceptual fade-out (`Instant / Fast / Cinema / Slow`) down to `3/1000` before cutting laser output completely OFF (`0` nits).
-   - **Zero-debounce wake** at `3/1000` on the first non-black or subtitle pixel + `1.5 s` stale-frame failsafe.
-4. **Over-Video Top Telemetry HUD & Quick-Tune Sidebar**
-   - Open live controls over Kodi, HDMI, or streaming apps using **`2x Shortcut (Star)`**, **`2x Mute`** (automatically unmuting audio), **`Hold Menu / Gear / Info`**, or **`Hold Back`**.
-5. **PIN-Protected Phone / Tablet Web Remote (`http://<PROJECTOR_IP>:8787`)**
-   - Log in from any phone or tablet browser on your LAN using the **6-digit random PIN** displayed in the TV app screen.
-   - Adjust all engine controls live, monitor real-time telemetry (`SDR/HDR`, laser level, LUT gain, APL / P99.5, FFTB state), toggle the Engine ON/OFF, or rotate the Web PIN from the TV to immediately invalidate all active browser sessions.
-   - Built on an embedded zero-dependency Java HTTP server with constant-time PIN verification (`MessageDigest.isEqual`), 5-attempt 60-second IP lockout (`HTTP 429`), and `HttpOnly; SameSite=Strict` session cookies (up to 16 concurrent sessions, 24h TTL).
+1. **Independent SDR & HDR10 Profiles (`Auto-Follow` by Live Signal)**
+   - **SDR Profile (Gamma `2.2`):** Switch between **`Gain + Knee`** (luminance-invariant `2.2` below the C1 rational highlight shoulder) and **`Dynamic Gamma`** (conventional pure power-law $x^{\gamma_{\text{dyn}}}$ with no highlight knee).
+   - **HDR10 Profile (SMPTE ST.2084 PQ):** Linearizes scenes using true **ST.2084 PQ nits** normalized to your calibrated **`Measured Peak Nits`** (`50..500`, default `170`) with an automatic `0%–2%` near-black protection guard.
+   - Separate per-signal presets for **Dimming Floor**, **Dimming Strength / Max Gain**, **256-pt LUT Comp**, **Highlight Knee**, **Shadow Detail**, and **Low-End LUT Brightness**.
+2. **Low-End LUT Brightness Slider (`-20..+20`) & Live EOTF/Gamma Graph**
+   - Shapes very low input codes (`1%–15%` IRE) directly inside the 256-pt LUT while strictly pinning code `0 -> 0` (zero black-floor lift) and leaving midtones and highlights untouched.
+   - Works smoothly with both `Gain + Knee` and `Dynamic Gamma`, and at any laser level (including `L = 1.0`).
+3. **Laser Diode Roll-Off & Low-Laser Per-Channel RGB Tint Trim**
+   - **Laser Curve Compensation (`Linear`, `Diode Soft`, `Diode Deep`):** Binary-search inversion corrects laser diode efficiency droop at low current levels so commanded light matches LUT gain.
+   - **Per-Channel RGB Trim (`-10%..+10%`, `Uniform` / `Shadow-Bias`):** Writes independent R/G/B 256-pt LUTs faded smoothly below `250/1000` laser to neutralize low-current laser color shift.
+4. **Perceptual Anti-Pump Scene Analysis (`VSSCapture` Pre-LUT)**
+   - Pre-LUT capture (`MON_OUT` with `MAIN` fallback) prevents LUT feedback loops, paired with Peak-RGB `max(R,G,B)` chroma headroom protection, Weber JND steady-shot rate limits (`0.22/s` down, `0.45/s` up), 2-frame shot-cut confirmation, 24-frame variance-adaptive firelight anti-pump, shadow-density fog guard, and **Static UI Hold** (freezes dimming & suppresses FFTB after `2 s` on still menus).
+5. **Immediate FFTB (Full-Frame Total Blackout) + Instant A/B Bypass**
+   - Blanks laser to `0` nits smoothly (`Instant / Fast / Cinema / Slow`) on pure-black frames, wakes on the 1st non-blank or subtitle pixel at `3/1000`, and includes a `1.5 s` stale-frame failsafe.
+   - **Instant A/B Bypass (`2x Mute`):** Instantly compares raw factory laser + flat LUT against processed output without tearing down `VSSCapture`.
+6. **LAN Web App: Live Histogram Video + Interactive EOTF/Gamma Curve (`http://<PROJECTOR_IP>:8787`)**
+   - Log in from any phone, tablet, or laptop browser on your LAN with the **6-digit PIN** shown on the TV screen (`MessageDigest.isEqual` constant-time verify, 5-strike 60 s lockout, `HttpOnly; SameSite=Strict` cookies).
+   - Streams `~8 Hz` `<canvas>` **Live Histogram Video** (64-bin teal **Luma `Y`**, amber **Peak-RGB**, `APL/P90/P95/P99.5`, live 65-pt LUT overlay, 15 s rolling timeline, **Pause / Frame Scrub / Record WebM**) alongside a dedicated interactive **EOTF / Gamma Canvas** (`EOTF/Gamma`, `0–20% Toe` zoom, `Eff Gamma` / PQ tracking, dynamic input-space `KNEE` marker, and shaded slider delta).
 
 ---
 
@@ -36,59 +37,63 @@ Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardwa
 1. **On your XGIMI Titan Noir projector:**
    - Go to **Settings -> System -> About** and click **Android TV OS Build** 7 times to unlock Developer Options.
    - Go to **Settings -> System -> Developer options** and turn **ON** **USB debugging** (and **Wireless debugging** if shown).
-   - Note your projector's IP address in **Settings -> Network & Internet** (e.g., `192.168.7.164`).
+   - Note your projector's IP address in **Settings -> Network & Internet**.
 2. **On your Windows PC:**
-   - Make sure your PC is on the same network as the projector.
-   - Make sure **ADB** (`adb.exe`) is installed (download [Android Platform-Tools](https://developer.android.com/tools/releases/platform-tools) and add to `PATH` or drop `adb.exe` + its DLLs into the unzipped installer folder).
+   - Ensure your PC is on the same LAN as the projector and **ADB** (`adb.exe`) is available on `PATH` (or placed in the unzipped installer folder).
 
 ### Install Steps
-1. Download and **unzip** `XgimiDynamicEngine-v1.2.0-InstallPackage.zip`.
+1. Download and **unzip** `XgimiDynamicEngine-v1.4.2-InstallPackage.zip`.
 2. Double-click **`Install.bat`** (or run `.\Install-XgimiTitanNoir.ps1` in PowerShell).
-3. Enter your Titan Noir's **IP address** when prompted (and accept the **"Allow USB debugging?"** prompt on the projector screen).
-4. The script automatically:
-   - Removes any legacy `com.xgimi.eblcontrol` app if present (so it doesn't compete for `VSSCapture` or laser control)
-   - Installs **`XgimiDynamicEngine-v1.2.0.apk`**
-   - Grants **Overlay (`SYSTEM_ALERT_WINDOW`)** and Android 14 package + UID **Restricted Settings (`ACCESS_RESTRICTED_SETTINGS`)**
-   - Enables and verifies the **`RemoteHotkeyService`** accessibility service cleanly
-   - Launches the app so you can toggle **Engine: ON** and view your **Web Remote URL + 6-digit PIN**
+3. Enter your Titan Noir's **IP address** when prompted (and accept **"Allow USB debugging?"** on the projector).
+4. The script automatically removes any legacy `com.xgimi.eblcontrol`, installs **`XgimiDynamicEngine-v1.4.2.apk`**, grants **`SYSTEM_ALERT_WINDOW`** + Android 14 package/UID **`ACCESS_RESTRICTED_SETTINGS`**, enables **`RemoteHotkeyService`**, and launches the app.
 
 ### Manual ADB Install (Optional)
 ```powershell
 adb connect <PROJECTOR_IP>:5555
 adb -s <PROJECTOR_IP>:5555 uninstall com.xgimi.eblcontrol
-adb -s <PROJECTOR_IP>:5555 install -r XgimiDynamicEngine-v1.2.0.apk
+adb -s <PROJECTOR_IP>:5555 install -r XgimiDynamicEngine-v1.4.2.apk
 adb -s <PROJECTOR_IP>:5555 shell appops set com.xgimi.dynamicengine SYSTEM_ALERT_WINDOW allow
-adb -s <PROJECTOR_IP>:5555 shell appops set --uid com.xgimi.dynamicengine SYSTEM_ALERT_WINDOW allow
 adb -s <PROJECTOR_IP>:5555 shell appops set com.xgimi.dynamicengine ACCESS_RESTRICTED_SETTINGS allow
-adb -s <PROJECTOR_IP>:5555 shell appops set --uid com.xgimi.dynamicengine ACCESS_RESTRICTED_SETTINGS allow
 adb -s <PROJECTOR_IP>:5555 shell settings put secure enabled_accessibility_services com.xgimi.dynamicengine/com.xgimi.dynamicengine.RemoteHotkeyService
 adb -s <PROJECTOR_IP>:5555 shell settings put secure accessibility_enabled 1
 adb -s <PROJECTOR_IP>:5555 shell am start -n com.xgimi.dynamicengine/.MainActivity
 ```
+*(On Android 14, if `RemoteHotkeyService` is marked Restricted in Accessibility settings, also grant `ACCESS_RESTRICTED_SETTINGS` via `--uid <pkgUid>` using `Install-XgimiTitanNoir.ps1`.)*
 
 ---
 
-## Controls & Uses
+## Remote Hotkeys & Controls
 
-Open the Quick-Tune Sidebar over video with **`2x Shortcut (Star)`**, **`2x Mute`**, **`Hold Menu / Settings / Info`**, or **`Hold Back`**.
+- **`2x Shortcut (Star)`** or **`2x / Hold Menu / Info`**: Open / close the Quick-Tune Sidebar over live video
+- **`2x Mute`**: Toggle **Instant A/B Bypass** (passes the 2nd Mute through so audio stays unmuted)
+- **`Hold Back` (750 ms)**: Toggle the Top Telemetry HUD
 
-| Control | Options | Default | What It Does & When to Use It |
-| :--- | :--- | :---: | :--- |
-| **Engine** | `ON` / `OFF` | `OFF` | Master switch and instant before/after A/B bypass (restores factory laser & flat LUT when `OFF`). |
-| **Dimming Floor** | `3, 15, 25, 45, 75, 120, 200 / 1000` | `25` | Minimum active laser floor before FFTB blackout. Lower = deeper dark-scene blacks. |
-| **Strength** | `Subtle (4x)`, `Cinema (6x)`, `Deep (8x)` | `Cinema (6x)` | Controls how aggressively the laser dims and the max compensating LUT gain cap. |
-| **256-pt LUT Comp** | `ON` / `OFF` | `ON` | Real-time 256-point 12-bit hardware dynamic gamma compensation (toggle for instant A/B). |
-| **Highlight Knee** | `65%`, `75%`, `85%` | `75%` | Point where the C1 highlight shoulder begins rolling off into `4095`. Lower = more highlight headroom; higher = punchier midtones. |
-| **Shadow Detail** | `Off`, `Low`, `Med`, `High` | `Low` | Gentle dark-toe separation below `14%` while keeping black `0` strictly pinned at `0`. |
-| **FFTB Blackout** | `ON` / `OFF` | `ON` | Cuts laser completely OFF (`0` nits) on pure-black frames. |
-| **FFTB Sensitivity** | `Strict`, `Balanced`, `Video Black`, `Aggressive` | `Video Black` | Black threshold & non-black pixel tolerance (`Video Black` handles slight movie noise cleanly). |
-| **FFTB Fade** | `Instant`, `Fast`, `Cinema`, `Slow` | `Cinema` | Laser fade-out / wake speed (`0 ms`, `300 ms`, `650 ms`, `1200 ms`). |
-| **Top HUD Overlay** | `ON` / `OFF` | `ON` | Single-line live telemetry bar (`Signal | APL / P99.5 | Laser | LUT Gain | FFTB`), excluded from capture analysis. |
-| **Phone/Tablet Web UI** | `ON` / `OFF` | `ON` | Runs the LAN remote server on port `8787` (`http://<PROJECTOR_IP>:8787`), even while the main PQ engine is `OFF`. |
-| **Rotate Web PIN** | Action button | Random 6-digit | Generates a fresh 6-digit `SecureRandom` PIN and immediately logs out all active phone/tablet browser sessions. |
+| Control | Scope | Options | Default | What It Does |
+| :--- | :---: | :--- | :---: | :--- |
+| **Engine** | Global | `ON` / `OFF` | `OFF` | Master switch; `OFF` restores factory laser & neutral LUT while keeping Web Remote standby available. |
+| **Instant A/B Bypass** | Global | `OFF` / `BYPASSED` | `OFF` | Instant raw vs. processed comparison (`2x Mute` or UI button). |
+| **Dimming Floor** | SDR / HDR | `3, 15, 25, 45, 75, 120, 200` | `25` | Minimum active laser before FFTB blackout. |
+| **Strength / Max Gain** | SDR / HDR | `Subtle (4x)`, `Cinema (6x)`, `Deep (8x)` | `Cinema (6x)` | Laser dimming aggressiveness & LUT gain cap. |
+| **256-pt LUT Comp** | SDR / HDR | `ON` / `OFF` | `ON` | Enables/disables dynamic 256-pt LUT shaping for that profile. |
+| **SDR Curve Mode** | SDR Only | `Gain + Knee` / `Dynamic Gamma` | `Gain + Knee` | Choose luminance-invariant `2.2` + shoulder vs. pure power-law dynamic gamma. |
+| **Highlight Knee** | SDR / HDR | `65%`, `75%`, `85%` | `75%` | Rational C1 highlight roll-off threshold (hidden in `Dynamic Gamma`). |
+| **Shadow Detail** | SDR / HDR | `Off`, `Low`, `Med`, `High` | `Low` | Gentle dark-toe separation (`<14%`), with automatic `0%–2%` HDR PQ guard. |
+| **Low-End LUT Lift** | SDR / HDR | `-20 .. +20` | `0` | Precision `1%–15%` toe brightness slider pinning code `0 -> 0` and leaving midtones untouched. |
+| **Measured Peak Nits** | HDR Only | `50 .. 500` (`170`) | `170` | Calibrates ST.2084 PQ HDR10 luminance scaling to your screen/throw. |
+| **Laser Diode Curve** | Global | `Linear`, `Diode Soft`, `Diode Deep` | `Diode Soft` | Compensates low-current laser efficiency droop. |
+| **Low-Laser RGB Trim** | Global | `-10% .. +10%` (`R/G/B`), `Uniform` / `Shadow-Bias` | `0% / Shadow-Bias` | Neutralizes tint shift when laser dims below `250/1000`. |
+| **FFTB Blackout** | Global | `ON` / `OFF`, Sensitivity, Fade | `ON / Video Black / Cinema` | Blanks laser on pure-black frames and wakes cleanly on content/subtitles. |
+| **Web Remote** | Global | `ON` / `OFF`, Rotate PIN | `ON` | LAN Web App (`http://<PROJECTOR_IP>:8787`) with Live Histogram, EOTF/Gamma Graph, and full controls. |
+
+---
+
+## Building & Testing from Source
+
+- Run JDK 17 desktop unit tests (`DynamicEngineUnitTests`: **91 checks** covering LUT math, Dynamic Gamma, Low-End LUT Lift, PQ EOTF, perceptual anti-pump/JND/chroma/fog/static-hold logic, FFTB, and Web HTTP API).
+- Build signed APK cleanly with `.\build_apk.ps1` (uses `aapt2`, `javac`, `d8`, `zipalign`, `apksigner`).
 
 ---
 
 ## Clean Uninstall (100% Factory Restore)
 
-Double-click **`Uninstall.bat`** (or run `.\Uninstall-XgimiTitanNoir.ps1`), enter your projector's IP address, and the script will stop the engine (restoring factory laser + flat LUT), remove the accessibility hook, and uninstall `com.xgimi.dynamicengine`.
+Double-click **`Uninstall.bat`** (or run `.\Uninstall-XgimiTitanNoir.ps1`), enter your projector's IP address, and the script will stop the engine (restoring factory laser + flat LUT), remove the accessibility service hook, and uninstall `com.xgimi.dynamicengine`.
