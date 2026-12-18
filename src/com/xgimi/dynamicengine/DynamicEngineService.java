@@ -54,6 +54,8 @@ public final class DynamicEngineService extends Service {
         public int hdrType;
         public int pictureMode;
         public int hdrDyTone;
+        public int nativeDbleType = -1;
+        public int dbleSuppressCount = 0;
 
         public int ceilingLaser = 1000;
         public int appliedLaser = 1000;
@@ -146,6 +148,8 @@ public final class DynamicEngineService extends Service {
     private char[] lastAppliedLut = null;
     private int lastAppliedTrimHash = -1;
     private int lastResumeLaser = 200;
+    private int dbleSuppressCount = 0;
+    private long lastDbleSuppressAttemptMs = -1L;
 
     public static boolean isBypassActive() {
         DynamicEngineService inst = sInstance;
@@ -481,9 +485,16 @@ public final class DynamicEngineService extends Service {
         lastAppliedLaser = -1;
         lastAppliedLut = null;
         lastAppliedTrimHash = -1;
+        dbleSuppressCount = 0;
+        lastDbleSuppressAttemptMs = -1L;
         lastResumeLaser = Math.min(baselineCeilingLaser, Math.max(HW_MIN_LASER, baselineCeilingLaser / 3));
         jointEngine.reset();
         fftbEngine.reset();
+
+        ConfigStore.Settings initCfg = activeSettings;
+        int nativeDbleType = checkAndSuppressNativeDble(
+                initCfg == null || initCfg.blockNativeDble,
+                SystemClock.elapsedRealtime());
 
         boolean prevHdr = bridge.isTvReady() && bridge.isPlayingHdr();
         int hdrType = bridge.isTvReady() ? bridge.getHdrType() : 0;
@@ -533,6 +544,7 @@ public final class DynamicEngineService extends Service {
                     picMode = bridge.getPictureMode();
                     hdrDyTone = bridge.getHdrDyToneStatus();
                 }
+                nativeDbleType = checkAndSuppressNativeDble(cfg.blockNativeDble, nowMs);
                 cachedHwRgb = bridge.getCurHwCurrentRgb();
             }
 
@@ -686,6 +698,8 @@ public final class DynamicEngineService extends Service {
             snap.hdrType = hdrType;
             snap.pictureMode = picMode;
             snap.hdrDyTone = hdrDyTone;
+            snap.nativeDbleType = nativeDbleType;
+            snap.dbleSuppressCount = dbleSuppressCount;
             snap.ceilingLaser = baselineCeilingLaser;
             snap.appliedLaser = outLaser;
             snap.targetOpticalRatio = outRatio;
@@ -760,6 +774,24 @@ public final class DynamicEngineService extends Service {
                 break;
             }
         }
+    }
+
+    private int checkAndSuppressNativeDble(boolean shouldBlock, long nowMs) {
+        if (!bridge.isDisplayReady()) return -1;
+        int curType = bridge.getDynamicBlackType();
+        if (shouldBlock && (curType == XgimiHardwareBridge.DBLE_TYPE_ON
+                || curType == XgimiHardwareBridge.DBLE_TYPE_PAUSE)) {
+            if (lastDbleSuppressAttemptMs < 0L || (nowMs - lastDbleSuppressAttemptMs) >= 1000L) {
+                lastDbleSuppressAttemptMs = nowMs;
+                if (bridge.setDynamicBlackType(XgimiHardwareBridge.DBLE_TYPE_OFF)) {
+                    dbleSuppressCount++;
+                    curType = bridge.getDynamicBlackType();
+                    // Re-assert exact engine laser level on next commit in case DBLE-off touched DAC
+                    lastAppliedLaser = -1;
+                }
+            }
+        }
+        return curType;
     }
 
     private int readUserCeilingLaser() {

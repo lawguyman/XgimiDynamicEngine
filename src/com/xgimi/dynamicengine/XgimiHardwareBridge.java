@@ -12,6 +12,7 @@ import java.lang.reflect.Method;
  *      * Fine RAM-only laser dimming TX 116/117 (3..1000, bSave=false, bIgnoreWB=false)
  *      * Direct FFTB laser gate TX 27/28 (setScreenOnOff / getScreenOnOff)
  *      * HDR video playback flag TX 26 (isPlayingHDRVideo)
+ *      * Native DBLE guard TX 172/174/175 (setDynamicBlackType / getDynamicBlackType / Level)
  *  - xgimi.hardware.gmpf.IGmTvManager/default:
  *      * HDR signal type TX 78 (getHdrType)
  *      * PQ Gamma baseline read/restore TX 116/115 (getTvGammaLevel / setTvGammaLevel)
@@ -26,6 +27,11 @@ public final class XgimiHardwareBridge {
 
     public static final int FINE_MIN_LASER = 3;
     public static final int FINE_MAX_LASER = 1000;
+
+    public static final int DBLE_TYPE_OFF = 0;
+    public static final int DBLE_TYPE_ON = 1;
+    public static final int DBLE_TYPE_INSTANT_OFF = 2;
+    public static final int DBLE_TYPE_PAUSE = 3;
 
     private static final String DM_SERVICE = "xgimi.hardware.gmpf.IDisplayManager/default";
     private static final String DM_DESC = "xgimi.hardware.gmpf.IDisplayManager";
@@ -46,6 +52,9 @@ public final class XgimiHardwareBridge {
     private static final int DM_TX_GET_SCREEN_ON_OFF = 28;
     private static final int DM_TX_SET_USER_LUMENS = 116;
     private static final int DM_TX_GET_USER_LUMENS = 117;
+    private static final int DM_TX_SET_DYNAMIC_BLACK_TYPE = 172;
+    private static final int DM_TX_GET_DYNAMIC_BLACK_TYPE = 174;
+    private static final int DM_TX_GET_DYNAMIC_BLACK_LEVEL = 175;
 
     // IGmTvManager TX codes
     private static final int TV_TX_GET_PICTURE_MODE = 34;
@@ -310,6 +319,37 @@ public final class XgimiHardwareBridge {
     public int getTvGammaLevel() { return tvWinReadInt(TV_TX_GET_TV_GAMMA, 0); }
     public int getHdrDyToneStatus() { return tvWinReadInt(TV_TX_GET_HDR_DY_TONE_STATUS, 0); }
 
+    // --- Native DBLE (Dynamic Black Level Enhancement) guard ---
+
+    /** Returns 0=OFF, 1=ON, 2=INSTANT_OFF, 3=PAUSE, or -1 if unavailable. */
+    public int getDynamicBlackType() {
+        return dmReadInt(DM_TX_GET_DYNAMIC_BLACK_TYPE);
+    }
+
+    /** Returns native DBLE strength level (1=Low, 2=Mid, 3=High), or -1 if unavailable. */
+    public int getDynamicBlackLevel() {
+        return dmReadInt(DM_TX_GET_DYNAMIC_BLACK_LEVEL);
+    }
+
+    /** Sets native DBLE type (0=OFF disables hardware & clears active mode's DB flag, no toast). */
+    public boolean setDynamicBlackType(int type) {
+        synchronized (binderLock) {
+            IBinder b = dmBinder;
+            if (b == null) return false;
+            Parcel d = obtainParcel(b), r = Parcel.obtain();
+            try {
+                d.writeInterfaceToken(DM_DESC);
+                d.writeInt(type);
+                if (!b.transact(DM_TX_SET_DYNAMIC_BLACK_TYPE, d, r, 0)) return false;
+                r.readException();
+                return r.readBoolean();
+            } catch (Throwable t) {
+                Log.w(TAG, "setDynamicBlackType(" + type + ") err: " + t.getMessage());
+                return false;
+            } finally { r.recycle(); d.recycle(); }
+        }
+    }
+
     public boolean setTvGammaLevel(int level) {
         synchronized (binderLock) {
             IBinder b = tvBinder;
@@ -403,6 +443,20 @@ public final class XgimiHardwareBridge {
             return r.readBoolean();
         } catch (Throwable t) {
             return null;
+        } finally { r.recycle(); d.recycle(); }
+    }
+
+    private int dmReadInt(int tx) {
+        IBinder b = dmBinder;
+        if (b == null) return -1;
+        Parcel d = obtainParcel(b), r = Parcel.obtain();
+        try {
+            d.writeInterfaceToken(DM_DESC);
+            if (!b.transact(tx, d, r, 0)) return -1;
+            r.readException();
+            return r.readInt();
+        } catch (Throwable t) {
+            return -1;
         } finally { r.recycle(); d.recycle(); }
     }
 

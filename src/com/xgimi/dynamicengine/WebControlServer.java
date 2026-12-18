@@ -223,7 +223,7 @@ public final class WebControlServer {
             }
             if ("GET".equals(method) && "/api/auth".equals(path)) {
                 boolean authed = isSessionValid(sid);
-                sendJson(out, 200, "{\"authenticated\":" + authed + ",\"version\":\"1.4.2\"}", null);
+                sendJson(out, 200, "{\"authenticated\":" + authed + ",\"version\":\"1.4.4\"}", null);
                 return;
             }
             if ("POST".equals(method) && "/api/login".equals(path)) {
@@ -496,6 +496,12 @@ public final class WebControlServer {
             next.hudEnabled = v;
             settingsChanged = true;
         }
+        if (json.containsKey("blockNativeDble")) {
+            Boolean v = asBool(json.get("blockNativeDble"));
+            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid blockNativeDble\"}", null); return; }
+            next.blockNativeDble = v;
+            settingsChanged = true;
+        }
 
         if (settingsChanged) {
             backend.updateSettings(next);
@@ -645,6 +651,8 @@ public final class WebControlServer {
         sb.append(",\"hdrType\":").append(t.hdrType);
         sb.append(",\"pictureMode\":").append(t.pictureMode);
         sb.append(",\"hdrDyTone\":").append(t.hdrDyTone);
+        sb.append(",\"nativeDble\":").append(t.nativeDbleType);
+        sb.append(",\"dbleSuppressed\":").append(t.dbleSuppressCount);
         sb.append(",\"ceil\":").append(t.ceilingLaser);
         sb.append(",\"laser\":").append(t.appliedLaser);
         sb.append(",\"optRatio\":").append(String.format(Locale.US, "%.3f", t.targetOpticalRatio));
@@ -707,7 +715,7 @@ public final class WebControlServer {
         if (s == null) s = new ConfigStore.Settings();
         if (t == null) t = new DynamicEngineService.TelemetrySnapshot();
         StringBuilder sb = new StringBuilder(3000);
-        sb.append("{\"version\":\"1.4.2\",\"bypass\":").append(bypassActive).append(",\"settings\":{");
+        sb.append("{\"version\":\"1.4.4\",\"bypass\":").append(bypassActive).append(",\"settings\":{");
         sb.append("\"enabled\":").append(s.enabled);
         sb.append(",\"bypass\":").append(bypassActive);
         sb.append(",\"sdrDimmingFloor\":").append(s.sdrDimmingFloor);
@@ -736,6 +744,7 @@ public final class WebControlServer {
         sb.append(",\"fftbFadeMode\":").append(s.fftbFadeMode);
         sb.append(",\"subtitleMaskPct\":").append(s.subtitleMaskPct);
         sb.append(",\"hudEnabled\":").append(s.hudEnabled);
+        sb.append(",\"blockNativeDble\":").append(s.blockNativeDble);
         sb.append(",\"webUiEnabled\":").append(s.webUiEnabled);
         sb.append(",\"webUiPort\":").append(s.webUiPort);
         sb.append("},\"telemetry\":{");
@@ -951,7 +960,7 @@ public final class WebControlServer {
             + "<body>\n"
             + "<div class=\"wrap\">\n"
             + "  <div class=\"hdr\">\n"
-            + "    <div><div class=\"title\">XGIMI Titan Noir Dynamic Engine</div><div class=\"sub\">Live Histogram, EOTF/Gamma &amp; HDR10/SDR Remote &bull; v1.4.2</div></div>\n"
+            + "    <div><div class=\"title\">XGIMI Titan Noir Dynamic Engine</div><div class=\"sub\">Live Histogram, EOTF/Gamma &amp; HDR10/SDR Remote &bull; v1.4.4</div></div>\n"
             + "    <button id=\"btnLogout\" class=\"hidden\" style=\"flex:0 0 auto;padding:7px 12px;font-size:12px;\">Lock</button>\n"
             + "  </div>\n"
             + "  <div id=\"loginView\" class=\"card\">\n"
@@ -986,6 +995,7 @@ public final class WebControlServer {
             + "        <button id=\"btnMaster\" data-k=\"enabled\">Engine: OFF</button>\n"
             + "        <button id=\"btnBypass\" data-k=\"bypass\">A/B Bypass: OFF</button>\n"
             + "        <button id=\"btnHud\" data-k=\"hudEnabled\">TV HUD: ON</button>\n"
+            + "        <button id=\"btnBlockDble\" data-k=\"blockNativeDble\">Block DBLE: ON</button>\n"
             + "      </div>\n"
             + "    </div>\n"
             + "    <div class=\"card\">\n"
@@ -1174,6 +1184,7 @@ public final class WebControlServer {
             + "  $('btnMaster').textContent='Engine: '+(s.enabled?'ON':'OFF');$('btnMaster').className=s.enabled?'on':'danger';\n"
             + "  $('btnBypass').textContent='A/B Bypass: '+(bypass?'BYPASSED':'OFF (ACTIVE)');$('btnBypass').className=bypass?'warn':'';\n"
             + "  $('btnHud').textContent='TV HUD: '+(s.hudEnabled?'ON':'OFF');$('btnHud').className=s.hudEnabled?'on':'';\n"
+            + "  $('btnBlockDble').textContent='Block DBLE: '+(s.blockNativeDble?'ON':'OFF');$('btnBlockDble').className=s.blockNativeDble?'on':'';\n"
             + "  const lutOn=!!s[pKey('LutCompensationEnabled')];\n"
             + "  $('btnLut').textContent=pfx+' LUT Comp: '+(lutOn?'ON':'OFF');$('btnLut').className=lutOn?'on':'';\n"
             + "  $('btnFftb').textContent='FFTB: '+(s.fftbEnabled?'ON':'OFF');$('btnFftb').className=s.fftbEnabled?'on':'';\n"
@@ -1201,7 +1212,9 @@ public final class WebControlServer {
             + "  if(!t)return;\n"
             + "  if(followTv&&cfgState&&editProf!==(t.hdr?'hdr':'sdr')){renderCfg(cfgState);}\n"
             + "  const lp=t.ceil>0?Math.round(100*t.laser/t.ceil):0;\n"
-            + "  $('bSignal').textContent=(t.hdr?'HDR10':'SDR')+' | '+(t.vssOpen?t.vssBackend:'VSS WAIT')+(t.loopMs?(' '+t.loopMs.toFixed(1)+'ms'):'');\n"
+            + "  const dbTag=t.nativeDble===1?'DBLE ON!':(t.nativeDble===3?'DBLE PAUSE':((t.nativeDble===0||t.nativeDble===2)?'DBLE OFF':'DBLE --'));\n"
+            + "  const dbBlk=(t.dbleSuppressed>0)?(' (blk '+t.dbleSuppressed+')'):'';\n"
+            + "  $('bSignal').textContent=(t.hdr?'HDR10':'SDR')+' | '+(t.vssOpen?t.vssBackend:'VSS WAIT')+(t.loopMs?(' '+t.loopMs.toFixed(1)+'ms'):'')+' | '+dbTag+dbBlk;\n"
             + "  $('vLaser').textContent=t.blanked?'FFTB BLANKED (0)':(t.laser+' / '+t.ceil+' ('+lp+'%)');\n"
             + "  $('vLut').textContent=((t.gain||1).toFixed(2)+'x | Toe '+fmtSigned(t.lowEndLift||0));\n"
             + "  $('vFftb').textContent=(t.bypass?'BYPASS':t.fftb)+' | Trim '+t.trimBlend+'%';\n"
@@ -1442,7 +1455,7 @@ public final class WebControlServer {
             + "};\n"
             + "$('pinInput').addEventListener('keydown',e=>{if(e.key==='Enter')$('btnLogin').click();});\n"
             + "$('btnLogout').onclick=async()=>{await fetch('/api/logout',{method:'POST',credentials:'same-origin'});showAuth(false);};\n"
-            + "['btnMaster','btnBypass','btnHud','btnFftb'].forEach(id=>{\n"
+            + "['btnMaster','btnBypass','btnHud','btnBlockDble','btnFftb'].forEach(id=>{\n"
             + "  $(id).onclick=()=>{if(!cfgState)return;const k=$(id).getAttribute('data-k');const o={};o[k]=(k==='bypass')?!cfgState.bypass:!cfgState.settings[k];patch(o);};\n"
             + "});\n"
             + "document.querySelectorAll('button[data-pset]').forEach(b=>{\n"

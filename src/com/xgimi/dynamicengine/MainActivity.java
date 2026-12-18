@@ -54,6 +54,7 @@ public final class MainActivity extends Activity {
     private Button btnFftbSens;
     private Button btnFftbFade;
     private Button btnHudToggle;
+    private Button btnBlockDble;
     private Button btnOpenOverlay;
     private Button btnWebRemoteToggle;
     private Button btnRotatePin;
@@ -129,7 +130,7 @@ public final class MainActivity extends Activity {
         LinearLayout titleBox = new LinearLayout(this);
         titleBox.setOrientation(LinearLayout.VERTICAL);
         TextView tvTitle = new TextView(this);
-        tvTitle.setText("XGIMI Dynamic Engine v1.4.2");
+        tvTitle.setText("XGIMI Dynamic Engine v1.4.4");
         tvTitle.setTextColor(Color.parseColor("#F1F5F9"));
         tvTitle.setTextSize(20f);
         tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
@@ -321,8 +322,13 @@ public final class MainActivity extends Activity {
             syncButtonLabels();
         });
         btnOpenOverlay = makeButton(v -> DynamicEngineService.toggleOverlayPanel(this));
+        btnBlockDble = makeButton(v -> {
+            settings.blockNativeDble = !settings.blockNativeDble;
+            commitConfig();
+        });
         leftCol.addView(btnBypass, btnLp());
         leftCol.addView(btnHudToggle, btnLp());
+        leftCol.addView(btnBlockDble, btnLp());
         leftCol.addView(btnOpenOverlay, btnLp());
 
         // Section 5: Web Remote (Phone / Tablet)
@@ -430,6 +436,8 @@ public final class MainActivity extends Activity {
         btnFftbSens.setText("FFTB Sensitivity: " + ConfigStore.fftbSensLabel(settings.fftbSensitivity));
         btnFftbFade.setText("FFTB Fade: " + ConfigStore.fftbFadeLabel(settings.fftbFadeMode));
         btnHudToggle.setText("Top HUD Overlay: " + (settings.hudEnabled ? "ON" : "OFF"));
+        btnBlockDble.setText("Block Native DBLE: " + (settings.blockNativeDble ? "ON" : "OFF"));
+        btnBlockDble.setTextColor(Color.parseColor(settings.blockNativeDble ? "#4ADE80" : "#F1F5F9"));
         btnOpenOverlay.setText("Open Quick-Tune Overlay");
         btnWebRemoteToggle.setText("Phone/Tablet Web UI: " + (settings.webUiEnabled ? "ON" : "OFF"));
         btnRotatePin.setText("Rotate Web PIN");
@@ -470,6 +478,8 @@ public final class MainActivity extends Activity {
             boolean lutOk = idleProbeBridge != null && idleProbeBridge.isLutReady();
             boolean ovOk = OverlayController.hasSystemOverlayPermission(this) || RemoteHotkeyService.isConnected();
             boolean hkOk = RemoteHotkeyService.isConnected();
+            int dble = (idleProbeBridge != null && idleProbeBridge.isDisplayReady())
+                    ? idleProbeBridge.getDynamicBlackType() : -1;
 
             tvTopBadge.setText(String.format(Locale.US,
                     "IDLE  |  %s  |  HAL DM:%s  LUT:%s  |  OV:%s  HK:%s",
@@ -478,6 +488,7 @@ public final class MainActivity extends Activity {
             tvTelemetry.setText(String.format(Locale.US,
                     "Status:       STOPPED (Master OFF)\n"
                     + "Signal:       %s\n"
+                    + "Native DBLE:  %s\n"
                     + "Laser Level:  %d / 1000\n"
                     + "HW Current:   %s\n\n"
                     + "Press [ENGINE: OFF] to start.\n"
@@ -485,6 +496,7 @@ public final class MainActivity extends Activity {
                     + "disable it first to avoid\n"
                     + "VSS / laser contention.",
                     hdr ? "HDR10" : "SDR",
+                    formatDbleType(dble),
                     curLaser,
                     hw != null ? String.format(Locale.US, "R=%d G=%d B=%d", hw[0], hw[1], hw[2]) : "--"));
             return;
@@ -512,6 +524,7 @@ public final class MainActivity extends Activity {
 
         tvTelemetry.setText(String.format(Locale.US,
                 "Signal:       %s (hdr=%d, pm=%d, dtmo=%d)\n"
+                + "Native DBLE:  %s (suppressed=%d)\n"
                 + "Scene APL:    %.2f%%  P90=%.1f%%  P99.5=%.1f%%\n"
                 + "Peak RGB:     P95=%.1f%%  P99.5=%.1f%%  Max=%d%s\n"
                 + "Laser:        %d / %d  (L=%.3f)\n"
@@ -522,6 +535,7 @@ public final class MainActivity extends Activity {
                 + "FFTB State:   %s (blanked=%s)\n"
                 + "Loop Time:    %.1f ms%s",
                 s.isHdr ? "HDR10" : "SDR", s.hdrType, s.pictureMode, s.hdrDyTone,
+                formatDbleType(s.nativeDbleType), s.dbleSuppressCount,
                 s.linearAplPct, s.p90Pct, s.p995Pct,
                 s.p95PeakRgbPct, s.p995PeakRgbPct, s.maxRgb, flagsStr,
                 s.appliedLaser, s.ceilingLaser, s.targetOpticalRatio,
@@ -572,6 +586,16 @@ public final class MainActivity extends Activity {
             }
         }
         return vals[0];
+    }
+
+    private static String formatDbleType(int type) {
+        switch (type) {
+            case XgimiHardwareBridge.DBLE_TYPE_ON: return "ON";
+            case XgimiHardwareBridge.DBLE_TYPE_OFF:
+            case XgimiHardwareBridge.DBLE_TYPE_INSTANT_OFF: return "OFF";
+            case XgimiHardwareBridge.DBLE_TYPE_PAUSE: return "PAUSE";
+            default: return "--";
+        }
     }
 
     private int dp(int v) {

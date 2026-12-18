@@ -107,6 +107,7 @@ public final class ConfigStore {
     private static final String KEY_LOW_LASER_RED_TRIM = "low_laser_red_trim_pct";
     private static final String KEY_LOW_LASER_GREEN_TRIM = "low_laser_green_trim_pct";
     private static final String KEY_LOW_LASER_BLUE_TRIM = "low_laser_blue_trim_pct";
+    private static final String KEY_BLOCK_NATIVE_DBLE = "block_native_dble";
 
     public static final class Settings {
         public boolean enabled = false;
@@ -145,6 +146,7 @@ public final class ConfigStore {
         public int lowLaserRedTrimPct = 0;       // -10..+10
         public int lowLaserGreenTrimPct = 0;     // -10..+10
         public int lowLaserBlueTrimPct = 0;      // -10..+10
+        public boolean blockNativeDble = true;
 
         public int dimmingFloor(boolean isHdr) { return isHdr ? hdrDimmingFloor : sdrDimmingFloor; }
         public int dimmingStrength(boolean isHdr) { return isHdr ? hdrDimmingStrength : sdrDimmingStrength; }
@@ -192,6 +194,7 @@ public final class ConfigStore {
             s.lowLaserRedTrimPct = lowLaserRedTrimPct;
             s.lowLaserGreenTrimPct = lowLaserGreenTrimPct;
             s.lowLaserBlueTrimPct = lowLaserBlueTrimPct;
+            s.blockNativeDble = blockNativeDble;
             return s;
         }
     }
@@ -263,6 +266,7 @@ public final class ConfigStore {
                 RGB_TRIM_MIN, RGB_TRIM_MAX);
         s.lowLaserBlueTrimPct = clamp(prefs.getInt(KEY_LOW_LASER_BLUE_TRIM, 0),
                 RGB_TRIM_MIN, RGB_TRIM_MAX);
+        s.blockNativeDble = prefs.getBoolean(KEY_BLOCK_NATIVE_DBLE, true);
         String pin = prefs.getString(KEY_WEB_UI_PIN, "");
         if (!isValidPin(pin)) {
             pin = generateRandomPin();
@@ -307,6 +311,7 @@ public final class ConfigStore {
                 .putInt(KEY_LOW_LASER_RED_TRIM, clamp(s.lowLaserRedTrimPct, RGB_TRIM_MIN, RGB_TRIM_MAX))
                 .putInt(KEY_LOW_LASER_GREEN_TRIM, clamp(s.lowLaserGreenTrimPct, RGB_TRIM_MIN, RGB_TRIM_MAX))
                 .putInt(KEY_LOW_LASER_BLUE_TRIM, clamp(s.lowLaserBlueTrimPct, RGB_TRIM_MIN, RGB_TRIM_MAX))
+                .putBoolean(KEY_BLOCK_NATIVE_DBLE, s.blockNativeDble)
                 .apply();
     }
 

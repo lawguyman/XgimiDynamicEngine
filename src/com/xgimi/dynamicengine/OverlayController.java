@@ -54,6 +54,7 @@ public final class OverlayController {
     private View panelRoot;
     private TextView panelTitle;
     private TextView panelTele;
+    private TextView panelWebPin;
     private Button pBtnEngine;
     private Button pBtnBypass;
     private Button pBtnProfile;
@@ -71,6 +72,7 @@ public final class OverlayController {
     private Button pBtnFftb;
     private Button pBtnFftbFade;
     private Button pBtnHud;
+    private Button pBtnBlockDble;
     private Button pBtnClose;
     private volatile boolean panelVisible;
     private boolean panelTargetHdr = false;
@@ -188,6 +190,7 @@ public final class OverlayController {
                     if (snap.staticUiHold) flags.append(" [HOLD]");
                     if (snap.varianceAntiPumpFactor > 0.35) flags.append(" [AP]");
                     if (snap.fastCutActive) flags.append(" [CUT]");
+                    if (snap.nativeDbleType == XgimiHardwareBridge.DBLE_TYPE_ON) flags.append(" [DBLE ON]");
                     String toeStr = snap.lowEndLutLiftPct != 0
                             ? (" Toe " + ConfigStore.lowEndLutLabel(snap.lowEndLutLiftPct)) : "";
                     hudText.setText(String.format(Locale.US,
@@ -317,8 +320,15 @@ public final class OverlayController {
             panelTele.setTextColor(Color.parseColor("#CBD5E1"));
             panelTele.setTextSize(11.5f);
             panelTele.setTypeface(Typeface.MONOSPACE);
-            panelTele.setPadding(0, dp(uiCtx, 4), 0, dp(uiCtx, 8));
+            panelTele.setPadding(0, dp(uiCtx, 4), 0, dp(uiCtx, 3));
             card.addView(panelTele);
+
+            panelWebPin = new TextView(uiCtx);
+            panelWebPin.setTextColor(Color.parseColor("#38BDF8"));
+            panelWebPin.setTextSize(11.5f);
+            panelWebPin.setTypeface(Typeface.MONOSPACE);
+            panelWebPin.setPadding(0, 0, 0, dp(uiCtx, 7));
+            card.addView(panelWebPin);
 
             ScrollView scroll = new ScrollView(uiCtx);
             LinearLayout list = new LinearLayout(uiCtx);
@@ -454,13 +464,20 @@ public final class OverlayController {
                 callback.onHudToggled(cfg.hudEnabled);
                 refreshPanelLabels();
             });
+            pBtnBlockDble = makePanelBtn(uiCtx, v -> {
+                ConfigStore.Settings cfg = config.load();
+                cfg.blockNativeDble = !cfg.blockNativeDble;
+                config.save(cfg);
+                callback.onConfigChanged();
+                refreshPanelLabels();
+            });
             pBtnClose = makePanelBtn(uiCtx, v -> hidePanelInternal());
 
             Button[] btns = {
                     pBtnEngine, pBtnBypass, pBtnProfile,
                     pBtnFloor, pBtnStrength, pBtnLutComp, pBtnSdrCurve, pBtnKnee, pBtnShadow, pBtnLowEndLift,
                     pBtnLaserCurve, pBtnTrimRed, pBtnTrimGreen, pBtnTrimBlue,
-                    pBtnFftb, pBtnFftbFade, pBtnHud, pBtnClose
+                    pBtnFftb, pBtnFftbFade, pBtnHud, pBtnBlockDble, pBtnClose
             };
             for (Button b : btns) {
                 LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
@@ -504,6 +521,9 @@ public final class OverlayController {
             } catch (Throwable ignored) {}
         }
         panelRoot = null;
+        panelTitle = null;
+        panelTele = null;
+        panelWebPin = null;
         activePanelWm = null;
         panelVisible = false;
     }
@@ -517,6 +537,17 @@ public final class OverlayController {
         if (panelTitle != null) {
             panelTitle.setText("QUICK TUNE — " + (panelTargetHdr ? "HDR10" : "SDR") + " PROFILE"
                     + (panelTargetHdr == liveHdr ? " (LIVE)" : ""));
+        }
+        if (panelWebPin != null) {
+            if (cfg.webUiEnabled) {
+                boolean webLive = DynamicEngineService.isWebServerRunning();
+                panelWebPin.setText(String.format(Locale.US, "Web: http://%s:%d  |  PIN: %s",
+                        WebControlServer.getLocalLanIpv4(), cfg.webUiPort, cfg.webUiPin));
+                panelWebPin.setTextColor(Color.parseColor(webLive ? "#4ADE80" : "#38BDF8"));
+            } else {
+                panelWebPin.setText("Web Remote: OFF");
+                panelWebPin.setTextColor(Color.parseColor("#94A3B8"));
+            }
         }
         pBtnEngine.setText("Engine: " + (cfg.enabled ? "ON" : "OFF"));
         pBtnEngine.setTextColor(Color.parseColor(cfg.enabled ? "#4ADE80" : "#F87171"));
@@ -547,6 +578,8 @@ public final class OverlayController {
         pBtnFftb.setText("FFTB Blackout: " + (cfg.fftbEnabled ? "ON" : "OFF"));
         pBtnFftbFade.setText("FFTB Fade: " + ConfigStore.fftbFadeLabel(cfg.fftbFadeMode));
         pBtnHud.setText("Top HUD Overlay: " + (cfg.hudEnabled ? "ON" : "OFF"));
+        pBtnBlockDble.setText("Block Native DBLE: " + (cfg.blockNativeDble ? "ON" : "OFF"));
+        pBtnBlockDble.setTextColor(Color.parseColor(cfg.blockNativeDble ? "#4ADE80" : "#F1F5F9"));
         pBtnClose.setText("Close Overlay [Back]");
     }
 
