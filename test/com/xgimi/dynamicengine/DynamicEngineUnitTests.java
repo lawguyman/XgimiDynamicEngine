@@ -31,6 +31,7 @@ public final class DynamicEngineUnitTests {
         testLutDiodeCurvesAndPqNits();
         testLutLowEndLiftSlider();
         testLutSdrDynamicGammaMode();
+        testLutWhitePointRgbTrimAndInverse();
 
         testEngineBrightScene();
         testEngineDarkAndBimodalScenes();
@@ -39,10 +40,13 @@ public final class DynamicEngineUnitTests {
         testEngineHdrDarkScene();
         testEngineChromaFogAntiPumpJndStaticHold();
         testEngineSeparateSdrAndHdrProfiles();
+        testEngineOpticalScatterGuardSubtitleCapAndRecovery();
 
         testFftbFadeAndZeroDebounceWake();
+        testFftbGradualFadeDurations();
         testFftbStaleFailsafe();
 
+        testVssCaptureInterleavedAndSubtitleUnmask();
         testWebControlServerAuthAndApi();
 
         System.out.printf(Locale.US, "\nSUMMARY: %d passed, %d failed\n", passed, failed);
@@ -492,10 +496,10 @@ public final class DynamicEngineUnitTests {
         FftbEngine fftbFull = new FftbEngine();
         long t = 1000L;
         FftbEngine.Step s = null;
-        for (int i = 0; i < 12 && !fftbFull.isLaserBlanked(); i++) {
+        for (int i = 0; i < 20 && !fftbFull.isLaserBlanked(); i++) {
             s = fftbFull.evaluateWithFade(blank, t, ConfigStore.FFTB_VIDEO_BLACK, 1,
                     ConfigStore.FFTB_FADE_FAST, 150, 3, 150);
-            t += 66L;
+            t += 40L;
         }
         check("FFTB completes fade-out to BLANKED", fftbFull.isLaserBlanked() && s.action == FftbEngine.ACTION_CLOSE_LASER);
 
@@ -503,6 +507,180 @@ public final class DynamicEngineUnitTests {
                 ConfigStore.FFTB_FADE_FAST, 3, 3, 150);
         check("FFTB wakes on 1st non-blank frame at hwMin=3",
                 w.action == FftbEngine.ACTION_OPEN_LASER && w.fadeBacklight == 3);
+    }
+
+    private static void testLutWhitePointRgbTrimAndInverse() {
+        char[] id = DynamicLutSolver.buildIdentityLut();
+        char[] outR = new char[256];
+        char[] outG = new char[256];
+        char[] outB = new char[256];
+
+        // Disabled at laser >= 250
+        check("RGB trim inactive at laser=250",
+                !DynamicLutSolver.applyRgbTrim(id, 6, 0, -4, ConfigStore.TRIM_MODE_UNIFORM, 250, outR, outG, outB));
+
+        // White-point normalized positive trim never clips early at 4095 and preserves monotonicity + exact R:B ratio
+        boolean active = DynamicLutSolver.applyRgbTrim(
+                id, 10, 0, -10, ConfigStore.TRIM_MODE_UNIFORM, 25, outR, outG, outB);
+        boolean mono = true;
+        for (int i = 1; i < 256; i++) {
+            if (outR[i] < outR[i - 1] || outG[i] < outG[i - 1] || outB[i] < outB[i - 1]) mono = false;
+        }
+        double ratio128 = (double) outR[128] / Math.max(1, outB[128]);
+        check("RGB trim white-point normalized (endpoints, no early clip, monotonic, exact ratio)",
+                active && mono && outR[0] == 0 && outR[255] == 4095 && outG[255] < 4095
+                        && outB[255] < outG[255] && Math.abs(ratio128 - (1.10 / 0.90)) < 0.02);
+
+        // Inverse LUT round-trip on active 4x LUT
+        DynamicLutSolver.Result res = DynamicLutSolver.solve(0.25, true, 6.0, 0.75, ConfigStore.SHADOW_OFF, false);
+        int[] inv = new int[256];
+        DynamicLutSolver.buildInverseLut256(res.lut, inv);
+        int roundTrip = inv[Math.round(res.lut[64] * 255f / 4095f)];
+        check("buildInverseLut256 accurate round-trip and pinned endpoints",
+                inv[0] == 0 && inv[255] == 255 && Math.abs(roundTrip - 64) <= 1);
+    }
+
+    private static void testFftbGradualFadeDurations() {
+        check("FFTB fade durations match Instant/0.5s/1.0s/2.0s",
+                FftbEngine.fadeOutDurationMs(ConfigStore.FFTB_FADE_INSTANT) == 0L
+                        && FftbEngine.fadeOutDurationMs(ConfigStore.FFTB_FADE_FAST) == 500L
+                        && FftbEngine.fadeOutDurationMs(ConfigStore.FFTB_FADE_CINEMA) == 1000L
+                        && FftbEngine.fadeOutDurationMs(ConfigStore.FFTB_FADE_SLOW) == 2000L);
+        check("FFTB fade labels show explicit times",
+                ConfigStore.fftbFadeLabel(ConfigStore.FFTB_FADE_INSTANT).contains("0s")
+                        && ConfigStore.fftbFadeLabel(ConfigStore.FFTB_FADE_FAST).contains("0.5s")
+                        && ConfigStore.fftbFadeLabel(ConfigStore.FFTB_FADE_CINEMA).contains("1.0s")
+                        && ConfigStore.fftbFadeLabel(ConfigStore.FFTB_FADE_SLOW).contains("2.0s"));
+
+        FrameMetrics blank = new FrameMetrics();
+        blank.valid = true;
+        blank.pixelExact = true;
+        blank.maxRgb = 0;
+
+        int[] modes = { ConfigStore.FFTB_FADE_FAST, ConfigStore.FFTB_FADE_CINEMA, ConfigStore.FFTB_FADE_SLOW };
+        long[] expectedMs = { 500L, 1000L, 2000L };
+        for (int idx = 0; idx < modes.length; idx++) {
+            FftbEngine e = new FftbEngine();
+            long t = 0L;
+            int prevBl = 200;
+            boolean monoDown = true;
+            FftbEngine.Step last = null;
+            for (int step = 0; step < 100 && !e.isLaserBlanked(); step++) {
+                last = e.evaluateWithFade(blank, t, ConfigStore.FFTB_VIDEO_BLACK, 1,
+                        modes[idx], 200, 3, 200);
+                if (last.fadeBacklight > prevBl) monoDown = false;
+                prevBl = last.fadeBacklight;
+                t += 25L;
+            }
+            long totalMs = t - 25L;
+            check("FFTB mode " + modes[idx] + " gradually dims monotonically over ~" + expectedMs[idx] + "ms",
+                    e.isLaserBlanked() && monoDown && totalMs >= expectedMs[idx] && totalMs <= expectedMs[idx] + 50L);
+        }
+    }
+
+    private static void testEngineOpticalScatterGuardSubtitleCapAndRecovery() {
+        ConfigStore.Settings cfgOff = new ConfigStore.Settings();
+        cfgOff.opticalScatterGuardEnabled = false;
+        cfgOff.sdrDimmingFloor = 15;
+        cfgOff.sdrDimmingStrength = ConfigStore.STRENGTH_DEEP;
+        cfgOff.sdrMaxLinearGain = 8.0f;
+
+        ConfigStore.Settings cfgOn = cfgOff.copy();
+        cfgOn.opticalScatterGuardEnabled = true;
+        cfgOn.nativeContrastRatio = 6000;
+        cfgOn.ansiContrastRatio = 500; // High intra-frame scatter relative to 6000:1 native CR
+
+        FrameMetrics hazy = new FrameMetrics();
+        hazy.valid = true;
+        hazy.preLutCapture = true;
+        hazy.linearAplPct = 10.0;
+        hazy.p90LumaPct = 10.0;
+        hazy.p95LumaPct = 12.0;
+        hazy.p995LumaPct = 14.0;
+
+        JointLaserGammaEngine eOff = new JointLaserGammaEngine();
+        JointLaserGammaEngine eOn = new JointLaserGammaEngine();
+        JointLaserGammaEngine.StepResult rOff = eOff.step(hazy, 1000L, false, 1000, cfgOff);
+        JointLaserGammaEngine.StepResult rOn = eOn.step(hazy, 1000L, false, 1000, cfgOn);
+        check("Optical Scatter Guard raises floor on high-scatter scene only when enabled",
+                rOn.targetLaser > rOff.targetLaser && rOn.intraSceneScatterNits > 0.0);
+
+        ConfigStore.Settings cfgDyn = cfgOff.copy();
+        cfgDyn.opticalScatterGuardEnabled = true;
+        cfgDyn.applyIrisPreset(ConfigStore.IRIS_DYNAMIC);
+        FrameMetrics pitchDark = new FrameMetrics();
+        pitchDark.valid = true;
+        pitchDark.preLutCapture = true;
+        pitchDark.linearAplPct = 0.02;
+        pitchDark.p90LumaPct = 2.0;
+        pitchDark.p95LumaPct = 3.0;
+        pitchDark.p995LumaPct = 4.0;
+        JointLaserGammaEngine eDyn = new JointLaserGammaEngine();
+        JointLaserGammaEngine.StepResult rDyn = eDyn.step(pitchDark, 1000L, false, 1000, cfgDyn);
+        check("Dynamic Iris preset enforces >=45/1000 floor and <=4.5x maxGain",
+                rDyn.targetLaser >= 45 && rDyn.lutResult.linearGain <= 4.501);
+
+        // Subtitle-only black frame caps LUT gain at 3.0x
+        FrameMetrics subBlack = new FrameMetrics();
+        subBlack.valid = true;
+        subBlack.preLutCapture = true;
+        subBlack.linearAplPct = 0.02;
+        subBlack.p90LumaPct = 2.0;
+        subBlack.p95LumaPct = 3.0;
+        subBlack.p995LumaPct = 4.0;
+        subBlack.maxRgb = 220;
+        JointLaserGammaEngine eSub = new JointLaserGammaEngine();
+        JointLaserGammaEngine.StepResult rSub = eSub.step(subBlack, 1000L, false, 1000, cfgOff);
+        check("Subtitle-only black caps LUT linearGain <= 3.0x",
+                rSub.lutResult.linearGain <= 3.001);
+
+        // DRM/HDCP capture loss smoothly recovers smoothedL upward toward 1.0
+        JointLaserGammaEngine.StepResult rRec1 = eSub.step(null, 1100L, false, 1000, cfgOff);
+        JointLaserGammaEngine.StepResult rRec2 = eSub.step(null, 1200L, false, 1000, cfgOff);
+        check("Capture loss smoothly ramps laser upward toward baseline ceiling",
+                rRec1.targetLaser > rSub.targetLaser && rRec2.targetLaser > rRec1.targetLaser);
+    }
+
+    private static void testVssCaptureInterleavedAndSubtitleUnmask() {
+        byte[] buf = new byte[1920 * 1080 * 4];
+        VssLumaCapture vss = new VssLumaCapture();
+        FrameMetrics m = new FrameMetrics();
+
+        // Fill bottom 15% with bright 16:9 imagery (luma 120) -> should auto-unmask bottom band
+        for (int y = 920; y < 1080; y++) {
+            int rowBase = y * 1920 * 4;
+            for (int x = 0; x < 1920; x++) {
+                buf[rowBase + x * 4] = 120;
+                buf[rowBase + x * 4 + 1] = 120;
+                buf[rowBase + x * 4 + 2] = 120;
+            }
+        }
+        vss.analyzeFrameForTest(buf, m, true, 14, true, 16, 2000, 26, 0, false, 170);
+        check("VSS auto-unmasks bright 16:9 bottom imagery (meanLumaPct > 5%)",
+                m.meanLumaPct > 5.0 && m.maxRgb >= 120);
+
+        // Clear frame & place a small bright pixel outside the grid (1, 1) -> caught by 4-phase scan on phase 3
+        Arrays.fill(buf, (byte) 0);
+        int off = (1 * 1920 + 1) * 4;
+        buf[off] = (byte) 210;
+        buf[off + 1] = (byte) 210;
+        buf[off + 2] = (byte) 210;
+        boolean caught = false;
+        VssLumaCapture vss2 = new VssLumaCapture();
+        for (int p = 0; p < 4; p++) {
+            vss2.analyzeFrameForTest(buf, m, true, 14, true, 16, 2000, 26, 0, false, 170);
+            if (m.fastVetoTriggered && m.maxRgb >= 210) caught = true;
+        }
+        check("VSS 4-phase interleaved 2x2 scan catches off-grid bright pixel across 4 ticks", caught);
+
+        // Post-LUT inverse de-comp reduces boosted midtone back down toward pre-LUT luma
+        Arrays.fill(buf, (byte) 180);
+        DynamicLutSolver.Result lut4x = DynamicLutSolver.solve(0.25, true, 6.0, 0.75, ConfigStore.SHADOW_OFF, false);
+        int[] inv = new int[256];
+        DynamicLutSolver.buildInverseLut256(lut4x.lut, inv);
+        vss2.analyzePostLutFrameForTest(buf, m, inv, false, 170);
+        check("VSS post-LUT inverse de-comp lowers boosted luma cleanly",
+                !m.preLutCapture && m.meanLumaPct < 60.0);
     }
 
     private static void testFftbStaleFailsafe() {
@@ -643,10 +821,10 @@ public final class DynamicEngineUnitTests {
                 check("Web UI unauth /api/status returns 401", unauth.code == 401);
 
                 HttpResp authPre = httpCall(baseUrl, "GET", "/api/auth", null, null);
-                check("Web UI /api/auth unauthenticated=false v1.4.4",
+                check("Web UI /api/auth unauthenticated=false v1.5.0",
                         authPre.code == 200
                                 && authPre.body.contains("\"authenticated\":false")
-                                && authPre.body.contains("\"version\":\"1.4.4\""));
+                                && authPre.body.contains("\"version\":\"1.5.0\""));
 
                 HttpResp loginOk = httpCall(baseUrl, "POST", "/api/login", "{\"pin\":\"482915\"}", null);
                 check("Web UI valid PIN login returns 200 + HttpOnly SameSite cookie",
@@ -658,15 +836,17 @@ public final class DynamicEngineUnitTests {
                 String cookiePair = loginOk.setCookie.split(";")[0].trim();
 
                 HttpResp statusOk = httpCall(baseUrl, "GET", "/api/status", null, cookiePair);
-                check("Web UI authenticated /api/status returns telemetry, blockNativeDble & split settings",
+                check("Web UI authenticated /api/status returns telemetry, blockNativeDble, opticalScatterGuard & split settings",
                         statusOk.code == 200
                                 && statusOk.body.contains("\"laser\":310")
                                 && statusOk.body.contains("\"blockNativeDble\":true")
+                                && statusOk.body.contains("\"opticalScatterGuardEnabled\":false")
+                                && statusOk.body.contains("\"irisMode\":4")
                                 && statusOk.body.contains("\"sdrDimmingFloor\":25")
                                 && statusOk.body.contains("\"hdrDimmingFloor\":25"));
 
                 HttpResp teleOk = httpCall(baseUrl, "GET", "/api/telemetry", null, cookiePair);
-                check("Web UI /api/telemetry returns histograms, lutLow16, nativeDble & EOTF params",
+                check("Web UI /api/telemetry returns histograms, lutLow16, nativeDble, scatterNits & EOTF params",
                         teleOk.code == 200
                                 && teleOk.body.contains("\"lumaHist\":[0,0,420")
                                 && teleOk.body.contains("\"peakHist\":")
@@ -679,19 +859,24 @@ public final class DynamicEngineUnitTests {
                                 && teleOk.body.contains("\"knee\":75")
                                 && teleOk.body.contains("\"peakNits\":170")
                                 && teleOk.body.contains("\"nativeDble\":0")
-                                && teleOk.body.contains("\"dbleSuppressed\":2"));
+                                && teleOk.body.contains("\"dbleSuppressed\":2")
+                                && teleOk.body.contains("\"scatterNits\":"));
 
                 HttpResp cfgPatch = httpCall(baseUrl, "POST", "/api/config",
                         "{\"enabled\":true,\"sdrDimmingFloor\":45,\"sdrDimmingStrength\":0,\"sdrHighlightKneePct\":65,"
                                 + "\"sdrLowEndLutLiftPct\":12,\"sdrLutMode\":1,\"hdrDimmingFloor\":15,\"hdrDimmingStrength\":2,"
                                 + "\"hdrHighlightKneePct\":85,\"hdrLowEndLutLiftPct\":-8,"
                                 + "\"laserCurveMode\":2,\"measuredPeakNits\":220,"
-                                + "\"lowLaserRedTrimPct\":-4,\"bypass\":true,\"blockNativeDble\":false}",
+                                + "\"lowLaserRedTrimPct\":-4,\"bypass\":true,\"blockNativeDble\":false,"
+                                + "\"opticalScatterGuardEnabled\":true,\"irisMode\":5}",
                         cookiePair);
-                check("Web UI POST /api/config updates separate SDR/HDR10 profiles, sdrLutMode & blockNativeDble cleanly",
+                check("Web UI POST /api/config updates SDR/HDR10, blockNativeDble & optional Iris scatter guard",
                         cfgPatch.code == 200
                                 && storeRef.get().enabled
                                 && !storeRef.get().blockNativeDble
+                                && storeRef.get().opticalScatterGuardEnabled
+                                && storeRef.get().irisMode == ConfigStore.IRIS_DYNAMIC
+                                && storeRef.get().ansiContrastRatio == 750
                                 && storeRef.get().sdrDimmingFloor == 45
                                 && storeRef.get().sdrDimmingStrength == 0
                                 && storeRef.get().sdrHighlightKneePct == 65
