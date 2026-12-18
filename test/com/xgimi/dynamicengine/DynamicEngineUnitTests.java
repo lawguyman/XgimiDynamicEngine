@@ -571,8 +571,17 @@ public final class DynamicEngineUnitTests {
 
     private static void testWebControlServerAuthAndApi() {
         try {
-            final AtomicReference<ConfigStore.Settings> storeRef = new AtomicReference<>(new ConfigStore.Settings());
-            storeRef.get().webUiPin = "482915";
+            ConfigStore.Settings s0 = new ConfigStore.Settings();
+            s0.webUiPin = "482915";
+            ConfigStore.Settings sCopy = s0.copy();
+            check("Settings blockNativeDble default true & copy() preserves",
+                    s0.blockNativeDble && sCopy.blockNativeDble);
+            s0.blockNativeDble = false;
+            check("Settings copy() preserves blockNativeDble=false",
+                    !s0.copy().blockNativeDble);
+            s0.blockNativeDble = true;
+
+            final AtomicReference<ConfigStore.Settings> storeRef = new AtomicReference<>(s0);
             final DynamicEngineService.TelemetrySnapshot snap = new DynamicEngineService.TelemetrySnapshot();
             snap.serviceRunning = true;
             snap.isHdr = true;
@@ -581,6 +590,8 @@ public final class DynamicEngineUnitTests {
             snap.appliedLaser = 310;
             snap.linearGain = 2.40f;
             snap.vssBackend = "MON_OUT";
+            snap.nativeDbleType = 0;
+            snap.dbleSuppressCount = 2;
             snap.lumaHist64[2] = 420;
             snap.peakRgbHist64[10] = 180;
             Arrays.fill(snap.lutCurve65, 2048);
@@ -632,10 +643,10 @@ public final class DynamicEngineUnitTests {
                 check("Web UI unauth /api/status returns 401", unauth.code == 401);
 
                 HttpResp authPre = httpCall(baseUrl, "GET", "/api/auth", null, null);
-                check("Web UI /api/auth unauthenticated=false v1.4.2",
+                check("Web UI /api/auth unauthenticated=false v1.4.4",
                         authPre.code == 200
                                 && authPre.body.contains("\"authenticated\":false")
-                                && authPre.body.contains("\"version\":\"1.4.2\""));
+                                && authPre.body.contains("\"version\":\"1.4.4\""));
 
                 HttpResp loginOk = httpCall(baseUrl, "POST", "/api/login", "{\"pin\":\"482915\"}", null);
                 check("Web UI valid PIN login returns 200 + HttpOnly SameSite cookie",
@@ -647,14 +658,15 @@ public final class DynamicEngineUnitTests {
                 String cookiePair = loginOk.setCookie.split(";")[0].trim();
 
                 HttpResp statusOk = httpCall(baseUrl, "GET", "/api/status", null, cookiePair);
-                check("Web UI authenticated /api/status returns telemetry & split settings",
+                check("Web UI authenticated /api/status returns telemetry, blockNativeDble & split settings",
                         statusOk.code == 200
                                 && statusOk.body.contains("\"laser\":310")
+                                && statusOk.body.contains("\"blockNativeDble\":true")
                                 && statusOk.body.contains("\"sdrDimmingFloor\":25")
                                 && statusOk.body.contains("\"hdrDimmingFloor\":25"));
 
                 HttpResp teleOk = httpCall(baseUrl, "GET", "/api/telemetry", null, cookiePair);
-                check("Web UI /api/telemetry returns histograms, lutLow16, baseCurve & EOTF params",
+                check("Web UI /api/telemetry returns histograms, lutLow16, nativeDble & EOTF params",
                         teleOk.code == 200
                                 && teleOk.body.contains("\"lumaHist\":[0,0,420")
                                 && teleOk.body.contains("\"peakHist\":")
@@ -665,18 +677,21 @@ public final class DynamicEngineUnitTests {
                                 && teleOk.body.contains("\"codeScale\":")
                                 && teleOk.body.contains("\"sdrLutMode\":")
                                 && teleOk.body.contains("\"knee\":75")
-                                && teleOk.body.contains("\"peakNits\":170"));
+                                && teleOk.body.contains("\"peakNits\":170")
+                                && teleOk.body.contains("\"nativeDble\":0")
+                                && teleOk.body.contains("\"dbleSuppressed\":2"));
 
                 HttpResp cfgPatch = httpCall(baseUrl, "POST", "/api/config",
                         "{\"enabled\":true,\"sdrDimmingFloor\":45,\"sdrDimmingStrength\":0,\"sdrHighlightKneePct\":65,"
                                 + "\"sdrLowEndLutLiftPct\":12,\"sdrLutMode\":1,\"hdrDimmingFloor\":15,\"hdrDimmingStrength\":2,"
                                 + "\"hdrHighlightKneePct\":85,\"hdrLowEndLutLiftPct\":-8,"
                                 + "\"laserCurveMode\":2,\"measuredPeakNits\":220,"
-                                + "\"lowLaserRedTrimPct\":-4,\"bypass\":true}",
+                                + "\"lowLaserRedTrimPct\":-4,\"bypass\":true,\"blockNativeDble\":false}",
                         cookiePair);
-                check("Web UI POST /api/config updates separate SDR/HDR10 profiles & sdrLutMode cleanly",
+                check("Web UI POST /api/config updates separate SDR/HDR10 profiles, sdrLutMode & blockNativeDble cleanly",
                         cfgPatch.code == 200
                                 && storeRef.get().enabled
+                                && !storeRef.get().blockNativeDble
                                 && storeRef.get().sdrDimmingFloor == 45
                                 && storeRef.get().sdrDimmingStrength == 0
                                 && storeRef.get().sdrHighlightKneePct == 65
@@ -692,6 +707,11 @@ public final class DynamicEngineUnitTests {
                                 && storeRef.get().measuredPeakNits == 220
                                 && storeRef.get().lowLaserRedTrimPct == -4
                                 && bypassRef.get());
+
+                HttpResp cfgReenableDble = httpCall(baseUrl, "POST", "/api/config",
+                        "{\"blockNativeDble\":true}", cookiePair);
+                check("Web UI POST /api/config re-enables blockNativeDble=true",
+                        cfgReenableDble.code == 200 && storeRef.get().blockNativeDble);
 
                 // PIN rotation invalidates active sessions immediately
                 storeRef.get().webUiPin = "990011";
