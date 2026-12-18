@@ -1,0 +1,423 @@
+package com.xgimi.dynamicengine;
+
+import android.os.IBinder;
+import android.os.Parcel;
+import android.util.Log;
+
+import java.lang.reflect.Method;
+
+/**
+ * Clean, minimal Binder HAL bridge for XGIMI MT5877 (H0063):
+ *  - xgimi.hardware.gmpf.IDisplayManager/default:
+ *      * Fine RAM-only laser dimming TX 116/117 (3..1000, bSave=false, bIgnoreWB=false)
+ *      * Direct FFTB laser gate TX 27/28 (setScreenOnOff / getScreenOnOff)
+ *      * HDR video playback flag TX 26 (isPlayingHDRVideo)
+ *  - xgimi.hardware.gmpf.IGmTvManager/default:
+ *      * HDR signal type TX 78 (getHdrType)
+ *      * PQ Gamma baseline read/restore TX 116/115 (getTvGammaLevel / setTvGammaLevel)
+ *      * Picture mode TX 34, HDR Dynamic Tone Mapping status TX 175
+ *  - xgimi.hardware.gmpf.IGmFactoryManager/default:
+ *      * Hardware RGB laser current readout TX 128 (getCurHwCurrent)
+ *  - vendor.mediatek.tv.mtktvfactory.IMtkTvFApiDisplay/default:
+ *      * Direct 256-point 12-bit RAM gamma LUT TX 13 (disp_set_gamma_curve, ~0.6 ms)
+ */
+public final class XgimiHardwareBridge {
+    private static final String TAG = "XgimiDynBridge";
+
+    public static final int FINE_MIN_LASER = 3;
+    public static final int FINE_MAX_LASER = 1000;
+
+    private static final String DM_SERVICE = "xgimi.hardware.gmpf.IDisplayManager/default";
+    private static final String DM_DESC = "xgimi.hardware.gmpf.IDisplayManager";
+
+    private static final String TV_SERVICE = "xgimi.hardware.gmpf.IGmTvManager/default";
+    private static final String TV_DESC = "xgimi.hardware.gmpf.IGmTvManager";
+
+    private static final String FAC_SERVICE = "xgimi.hardware.gmpf.IGmFactoryManager/default";
+    private static final String FAC_DESC = "xgimi.hardware.gmpf.IGmFactoryManager";
+
+    private static final String MTK_DISP_SERVICE = "vendor.mediatek.tv.mtktvfactory.IMtkTvFApiDisplay/default";
+    private static final String MTK_DISP_DESC = "vendor.mediatek.tv.mtktvfactory.IMtkTvFApiDisplay";
+
+    // IDisplayManager TX codes
+    private static final int DM_TX_GET_DLP_LUMENS_MODE = 5;
+    private static final int DM_TX_IS_PLAYING_HDR = 26;
+    private static final int DM_TX_SET_SCREEN_ON_OFF = 27;
+    private static final int DM_TX_GET_SCREEN_ON_OFF = 28;
+    private static final int DM_TX_SET_USER_LUMENS = 116;
+    private static final int DM_TX_GET_USER_LUMENS = 117;
+
+    // IGmTvManager TX codes
+    private static final int TV_TX_GET_PICTURE_MODE = 34;
+    private static final int TV_TX_GET_HDR_TYPE = 78;
+    private static final int TV_TX_SET_TV_GAMMA = 115;
+    private static final int TV_TX_GET_TV_GAMMA = 116;
+    private static final int TV_TX_GET_HDR_DY_TONE_STATUS = 175;
+
+    // IGmFactoryManager TX codes
+    private static final int FAC_TX_GET_CUR_HW_CURRENT = 128;
+
+    // IMtkTvFApiDisplay TX codes
+    private static final int MTK_TX_SET_GAMMA_CURVE = 13;
+
+    private static Method sParcelObtainForBinder;
+    private static boolean sParcelObtainChecked;
+
+    private final Object binderLock = new Object();
+
+    private IBinder dmBinder;
+    private IBinder tvBinder;
+    private IBinder facBinder;
+    private IBinder mtkDispBinder;
+
+    private int cachedLumensMode = 0;
+    private int maxLaser = FINE_MAX_LASER;
+    private String lastError = "";
+
+    private static Parcel obtainParcel(IBinder target) {
+        if (!sParcelObtainChecked) {
+            sParcelObtainChecked = true;
+            try {
+                sParcelObtainForBinder = Parcel.class.getMethod("obtain", IBinder.class);
+            } catch (Throwable ignored) {
+                sParcelObtainForBinder = null;
+            }
+        }
+        if (sParcelObtainForBinder != null && target != null) {
+            try {
+                return (Parcel) sParcelObtainForBinder.invoke(null, target);
+            } catch (Throwable ignored) {
+            }
+        }
+        return Parcel.obtain();
+    }
+
+    private static IBinder lookupService(String name) throws Exception {
+        Class<?> smCls = Class.forName("android.os.ServiceManager");
+        Method getSvc = smCls.getMethod("getService", String.class);
+        Object res = getSvc.invoke(null, name);
+        return (res instanceof IBinder) ? (IBinder) res : null;
+    }
+
+    public synchronized boolean connect() {
+        StringBuilder err = new StringBuilder();
+        try {
+            dmBinder = lookupService(DM_SERVICE);
+            if (dmBinder == null || !dmBinder.isBinderAlive()) err.append("DM offline; ");
+        } catch (Throwable t) {
+            dmBinder = null;
+            err.append("DM=").append(t.getMessage()).append("; ");
+        }
+        try {
+            tvBinder = lookupService(TV_SERVICE);
+            if (tvBinder == null || !tvBinder.isBinderAlive()) err.append("TV offline; ");
+        } catch (Throwable t) {
+            tvBinder = null;
+            err.append("TV=").append(t.getMessage()).append("; ");
+        }
+        try {
+            facBinder = lookupService(FAC_SERVICE);
+        } catch (Throwable ignored) {
+            facBinder = null;
+        }
+        try {
+            mtkDispBinder = lookupService(MTK_DISP_SERVICE);
+            if (mtkDispBinder == null || !mtkDispBinder.isBinderAlive()) err.append("MTK_LUT offline; ");
+        } catch (Throwable t) {
+            mtkDispBinder = null;
+            err.append("MTK_LUT=").append(t.getMessage()).append("; ");
+        }
+
+        if (isDisplayReady()) {
+            int mode = getDlpLumensMode();
+            cachedLumensMode = (mode >= 0 && mode != 6) ? mode : 0;
+            int[] info = readUserLumens1000();
+            if (info != null && info[1] >= 100) {
+                maxLaser = Math.min(FINE_MAX_LASER, info[1]);
+            }
+        }
+        lastError = err.toString().trim();
+        return isDisplayReady() && isTvReady() && isLutReady();
+    }
+
+    public void disconnect() {
+        synchronized (binderLock) {
+            dmBinder = null;
+            tvBinder = null;
+            facBinder = null;
+            mtkDispBinder = null;
+        }
+    }
+
+    public boolean isDisplayReady() { return dmBinder != null && dmBinder.isBinderAlive(); }
+    public boolean isTvReady() { return tvBinder != null && tvBinder.isBinderAlive(); }
+    public boolean isLutReady() { return mtkDispBinder != null && mtkDispBinder.isBinderAlive(); }
+    public int getMaxLaser() { return maxLaser; }
+    public String getLastError() { return lastError; }
+
+    // --- Laser control (RAM-only TX 116/117 + TX 27/28) ---
+
+    public int getDlpLumensMode() {
+        IBinder b = dmBinder;
+        if (b == null) return -1;
+        Parcel d = obtainParcel(b), r = Parcel.obtain();
+        try {
+            d.writeInterfaceToken(DM_DESC);
+            if (!b.transact(DM_TX_GET_DLP_LUMENS_MODE, d, r, 0)) return -1;
+            r.readException();
+            return r.readByte() & 0xFF;
+        } catch (Throwable t) {
+            return -1;
+        } finally { r.recycle(); d.recycle(); }
+    }
+
+    /** Returns int[]{allLevelBy1000, maxAllLvlBy1000, sysSettingLevel} or null. */
+    public int[] readUserLumens1000() {
+        IBinder b = dmBinder;
+        if (b == null) return null;
+        Parcel d = obtainParcel(b), r = Parcel.obtain();
+        try {
+            d.writeInterfaceToken(DM_DESC);
+            d.writeInt(cachedLumensMode);
+            d.writeBoolean(false);
+            d.writeBoolean(false);
+            if (!b.transact(DM_TX_GET_USER_LUMENS, d, r, 0)) return null;
+            r.readException();
+            boolean ok = r.readBoolean();
+            if (!ok || r.readInt() == 0) return null;
+            int start = r.dataPosition(), size = r.readInt();
+            int sysLvl = -1, all1000 = -1;
+            if (r.readInt() != 0) {
+                int uStart = r.dataPosition(), uSize = r.readInt();
+                sysLvl = r.readInt();
+                all1000 = r.readInt();
+                r.setDataPosition(uStart + uSize);
+            }
+            if (r.dataPosition() - start < size && r.readInt() != 0) {
+                int mStart = r.dataPosition(), mSize = r.readInt();
+                r.setDataPosition(mStart + mSize);
+            }
+            int maxAll = (r.dataPosition() - start < size) ? r.readInt() : FINE_MAX_LASER;
+            r.setDataPosition(start + size);
+            return new int[] { all1000, maxAll, sysLvl };
+        } catch (Throwable t) {
+            Log.w(TAG, "readUserLumens err: " + t.getMessage());
+            return null;
+        } finally { r.recycle(); d.recycle(); }
+    }
+
+    public int getLaserLevel() {
+        int[] info = readUserLumens1000();
+        return (info != null) ? info[0] : -1;
+    }
+
+    /** Writes 3..maxLaser in RAM only (bSave=false, preserves WB & thermal guard). */
+    public boolean setLaserLevel(int level) {
+        synchronized (binderLock) {
+            IBinder b = dmBinder;
+            if (b == null) return false;
+            int clamped = Math.max(FINE_MIN_LASER, Math.min(maxLaser, level));
+            Parcel d = obtainParcel(b), r = Parcel.obtain();
+            try {
+                d.writeInterfaceToken(DM_DESC);
+                d.writeInt(cachedLumensMode);
+                d.writeInt(1);
+                int cfgStart = d.dataPosition();
+                d.writeInt(0);
+                d.writeInt(1);
+                int ulStart = d.dataPosition();
+                d.writeInt(0);
+                d.writeInt(-1);      // s16SysSettingLevel
+                d.writeInt(clamped); // s16AllLevelBy1000
+                d.writeInt(1);
+                int rgbStart = d.dataPosition();
+                d.writeInt(0);
+                for (int i = 0; i < 8; i++) d.writeInt(-1);
+                int rgbEnd = d.dataPosition();
+                d.setDataPosition(rgbStart);
+                d.writeInt(rgbEnd - rgbStart);
+                d.setDataPosition(rgbEnd);
+                int ulEnd = d.dataPosition();
+                d.setDataPosition(ulStart);
+                d.writeInt(ulEnd - ulStart);
+                d.setDataPosition(ulEnd);
+                d.writeBoolean(false); // bIgnoreWhiteBalance = false
+                d.writeBoolean(false); // bIgnoreLowPowerCfg = false
+                d.writeBoolean(false); // bSave = false (RAM only)
+                d.writeInt(0);         // adjTimeMs = 0
+                d.writeInt(-1);        // reserved
+                int cfgEnd = d.dataPosition();
+                d.setDataPosition(cfgStart);
+                d.writeInt(cfgEnd - cfgStart);
+                d.setDataPosition(cfgEnd);
+                if (!b.transact(DM_TX_SET_USER_LUMENS, d, r, 0)) return false;
+                r.readException();
+                return r.readBoolean();
+            } catch (Throwable t) {
+                Log.w(TAG, "setLaserLevel err: " + t.getMessage());
+                return false;
+            } finally { r.recycle(); d.recycle(); }
+        }
+    }
+
+    public int getScreenOnOffState() {
+        Boolean v = dmReadBool(DM_TX_GET_SCREEN_ON_OFF);
+        return v != null ? (v ? 1 : 0) : -1;
+    }
+
+    public boolean setLaserOutputEnabled(boolean on) {
+        synchronized (binderLock) {
+            IBinder b = dmBinder;
+            if (b == null) return false;
+            Parcel d = obtainParcel(b), r = Parcel.obtain();
+            try {
+                d.writeInterfaceToken(DM_DESC);
+                d.writeBoolean(on);
+                if (!b.transact(DM_TX_SET_SCREEN_ON_OFF, d, r, 0)) return false;
+                r.readException();
+                return true;
+            } catch (Throwable t) {
+                Log.w(TAG, "setScreenOnOff err: " + t.getMessage());
+                return false;
+            } finally { r.recycle(); d.recycle(); }
+        }
+    }
+
+    // --- Signal / PQ state & restore ---
+
+    public boolean isPlayingHdr() {
+        int hdrType = getHdrType();
+        if (hdrType > 0) return true;
+        Boolean vid = dmReadBool(DM_TX_IS_PLAYING_HDR);
+        return vid != null && vid;
+    }
+
+    public int getHdrType() {
+        IBinder b = tvBinder;
+        if (b == null) return -1;
+        Parcel d = obtainParcel(b), r = Parcel.obtain();
+        try {
+            d.writeInterfaceToken(TV_DESC);
+            if (!b.transact(TV_TX_GET_HDR_TYPE, d, r, 0)) return -1;
+            r.readException();
+            return r.readInt();
+        } catch (Throwable t) {
+            return -1;
+        } finally { r.recycle(); d.recycle(); }
+    }
+
+    public int getPictureMode() { return tvWinReadInt(TV_TX_GET_PICTURE_MODE, 0); }
+    public int getTvGammaLevel() { return tvWinReadInt(TV_TX_GET_TV_GAMMA, 0); }
+    public int getHdrDyToneStatus() { return tvWinReadInt(TV_TX_GET_HDR_DY_TONE_STATUS, 0); }
+
+    public boolean setTvGammaLevel(int level) {
+        synchronized (binderLock) {
+            IBinder b = tvBinder;
+            if (b == null) return false;
+            Parcel d = obtainParcel(b), r = Parcel.obtain();
+            try {
+                d.writeInterfaceToken(TV_DESC);
+                d.writeInt(0);
+                d.writeInt(level);
+                if (!b.transact(TV_TX_SET_TV_GAMMA, d, r, 0)) return false;
+                r.readException();
+                return r.readBoolean();
+            } catch (Throwable t) {
+                return false;
+            } finally { r.recycle(); d.recycle(); }
+        }
+    }
+
+    /** Hardware RGB current telemetry [R, G, B] or null. */
+    public int[] getCurHwCurrentRgb() {
+        IBinder b = facBinder;
+        if (b == null) return null;
+        Parcel d = obtainParcel(b), r = Parcel.obtain();
+        try {
+            d.writeInterfaceToken(FAC_DESC);
+            if (!b.transact(FAC_TX_GET_CUR_HW_CURRENT, d, r, 0)) return null;
+            r.readException();
+            boolean ok = r.readBoolean();
+            int present = r.readInt();
+            if (!ok || present == 0) return null;
+            int start = r.dataPosition(), sz = r.readInt();
+            int cr = r.readInt(), cg = r.readInt(), cb = r.readInt();
+            r.setDataPosition(start + sz);
+            return new int[] { cr, cg, cb };
+        } catch (Throwable t) {
+            return null;
+        } finally { r.recycle(); d.recycle(); }
+    }
+
+    // --- 256-point 12-bit Hardware LUT (RAM-only TX 13) ---
+
+    /**
+     * Writes symmetric 256-point 12-bit (0..4095) gamma LUT directly into MT5877 RAM.
+     * Verified ~0.6 ms round-trip, zero flash/DB writes, active in both SDR and HDR10.
+     */
+    public boolean setGammaLut256(char[] rgbLut) {
+        return setGammaLut256Rgb(rgbLut, rgbLut, rgbLut);
+    }
+
+    /** Writes independent R, G, B 256-point 12-bit LUTs directly into RAM (zero flash writes). */
+    public boolean setGammaLut256Rgb(char[] rLut, char[] gLut, char[] bLut) {
+        if (rLut == null || gLut == null || bLut == null
+                || rLut.length != 256 || gLut.length != 256 || bLut.length != 256) return false;
+        synchronized (binderLock) {
+            IBinder b = mtkDispBinder;
+            if (b == null) return false;
+            Parcel d = obtainParcel(b), r = Parcel.obtain();
+            try {
+                d.writeInterfaceToken(MTK_DISP_DESC);
+                d.writeCharArray(rLut);
+                d.writeCharArray(gLut);
+                d.writeCharArray(bLut);
+                if (!b.transact(MTK_TX_SET_GAMMA_CURVE, d, r, 0)) return false;
+                r.readException();
+                return true;
+            } catch (Throwable t) {
+                Log.w(TAG, "setGammaLut256Rgb err: " + t.getMessage());
+                return false;
+            } finally { r.recycle(); d.recycle(); }
+        }
+    }
+
+    public boolean restoreIdentityLutAndGamma(int origGammaLevel) {
+        boolean ok = setGammaLut256(DynamicLutSolver.buildIdentityLut());
+        if (origGammaLevel >= 0) {
+            ok &= setTvGammaLevel(origGammaLevel);
+        }
+        return ok;
+    }
+
+    // --- Generic helpers ---
+
+    private Boolean dmReadBool(int tx) {
+        IBinder b = dmBinder;
+        if (b == null) return null;
+        Parcel d = obtainParcel(b), r = Parcel.obtain();
+        try {
+            d.writeInterfaceToken(DM_DESC);
+            if (!b.transact(tx, d, r, 0)) return null;
+            r.readException();
+            return r.readBoolean();
+        } catch (Throwable t) {
+            return null;
+        } finally { r.recycle(); d.recycle(); }
+    }
+
+    private int tvWinReadInt(int tx, int win) {
+        IBinder b = tvBinder;
+        if (b == null) return -1;
+        Parcel d = obtainParcel(b), r = Parcel.obtain();
+        try {
+            d.writeInterfaceToken(TV_DESC);
+            d.writeInt(win);
+            if (!b.transact(tx, d, r, 0)) return -1;
+            r.readException();
+            return r.readInt();
+        } catch (Throwable t) {
+            return -1;
+        } finally { r.recycle(); d.recycle(); }
+    }
+}
