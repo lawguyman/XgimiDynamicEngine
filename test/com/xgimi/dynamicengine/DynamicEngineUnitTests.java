@@ -44,6 +44,7 @@ public final class DynamicEngineUnitTests {
 
         testFftbFadeAndZeroDebounceWake();
         testFftbGradualFadeDurations();
+        testFftbStaticHoldExemption();
         testFftbStaleFailsafe();
 
         testVssCaptureInterleavedAndSubtitleUnmask();
@@ -578,6 +579,63 @@ public final class DynamicEngineUnitTests {
         }
     }
 
+    private static void testFftbStaticHoldExemption() {
+        ConfigStore.Settings cfg = defaultCfg();
+        JointLaserGammaEngine jEng = new JointLaserGammaEngine();
+        FftbEngine fEng = new FftbEngine();
+
+        FrameMetrics pureBlack = new FrameMetrics();
+        pureBlack.valid = true;
+        pureBlack.pixelExact = true;
+        pureBlack.maxRgb = 0;
+        pureBlack.linearAplPct = 0.0;
+        pureBlack.sceneDiffPct = 0.0;
+
+        boolean sawHoldOnBlack = false;
+        boolean reachedBlanked = false;
+        boolean stayedBlankedPast3500 = true;
+        for (long t = 0L; t <= 4000L; t += 40L) {
+            pureBlack.timestampMs = t;
+            JointLaserGammaEngine.StepResult jr = jEng.step(pureBlack, t, false, 1000, cfg);
+            if (jr.staticUiHold) {
+                sawHoldOnBlack = true;
+            }
+            // Mirrors DynamicEngineService allowFftbThisTick gate
+            boolean allowFftb = fEng.isOwningLaser() || !jr.staticUiHold;
+            if (allowFftb) {
+                fEng.evaluateWithFade(pureBlack, t, ConfigStore.FFTB_VIDEO_BLACK, 1,
+                        ConfigStore.FFTB_FADE_SLOW, jr.targetLaser, 3, jr.targetLaser);
+            }
+            int failAct = fEng.checkStaleFailsafe(t);
+            if (failAct != FftbEngine.ACTION_KEEP) {
+                stayedBlankedPast3500 = false;
+            }
+            if (fEng.isLaserBlanked()) {
+                reachedBlanked = true;
+            } else if (t >= 2500L) {
+                stayedBlankedPast3500 = false;
+            }
+        }
+        check("Pure-black frames held 4000ms never trigger Static UI Hold", !sawHoldOnBlack);
+        check("Slow (2.0s) FFTB reaches BLANKED and stays blanked past 3500ms",
+                reachedBlanked && stayedBlankedPast3500 && fEng.isLaserBlanked());
+
+        JointLaserGammaEngine uiEng = new JointLaserGammaEngine();
+        FrameMetrics staticUi = new FrameMetrics();
+        staticUi.valid = true;
+        staticUi.pixelExact = true;
+        staticUi.maxRgb = 120;
+        staticUi.linearAplPct = 15.0;
+        staticUi.sceneDiffPct = 0.0;
+        staticUi.p90LumaPct = 40.0;
+        staticUi.p95LumaPct = 50.0;
+        staticUi.p995LumaPct = 60.0;
+        uiEng.step(staticUi, 0L, false, 1000, cfg);
+        uiEng.step(staticUi, 1200L, false, 1000, cfg);
+        JointLaserGammaEngine.StepResult uiHeld = uiEng.step(staticUi, 2500L, false, 1000, cfg);
+        check("Non-black static UI frame held 2500ms still engages Static UI Hold", uiHeld.staticUiHold);
+    }
+
     private static void testEngineOpticalScatterGuardSubtitleCapAndRecovery() {
         ConfigStore.Settings cfgOff = new ConfigStore.Settings();
         cfgOff.opticalScatterGuardEnabled = false;
@@ -821,10 +879,10 @@ public final class DynamicEngineUnitTests {
                 check("Web UI unauth /api/status returns 401", unauth.code == 401);
 
                 HttpResp authPre = httpCall(baseUrl, "GET", "/api/auth", null, null);
-                check("Web UI /api/auth unauthenticated=false v1.5.0",
+                check("Web UI /api/auth unauthenticated=false v1.5.1",
                         authPre.code == 200
                                 && authPre.body.contains("\"authenticated\":false")
-                                && authPre.body.contains("\"version\":\"1.5.0\""));
+                                && authPre.body.contains("\"version\":\"1.5.1\""));
 
                 HttpResp loginOk = httpCall(baseUrl, "POST", "/api/login", "{\"pin\":\"482915\"}", null);
                 check("Web UI valid PIN login returns 200 + HttpOnly SameSite cookie",
