@@ -89,7 +89,10 @@ public final class VssLumaCapture implements AutoCloseable {
             "/system/framework/com.mediatek.VSSCapture.jar"
     };
 
-    // Staged vendor JNI + VNDK runtime dependencies (never copy Bionic linker stubs ld-android/libdl_android)
+    // Staged vendor JNI + VNDK runtime dependencies.
+    // On Android 14 MT5877, libhidlbase.so -> libvndksupport.so -> libdl_android.so -> ld-android.so,
+    // and neither libdl_android.so nor ld-android.so is in /system/etc/public.libraries.txt, so both
+    // must be staged in the PathClassLoader namespace for dlopen("libvsscapture.so") to succeed.
     private static final String[] NATIVE_LIB_NAMES = {
             "libvsscapture.so",
             "vendor.mediatek.tv.mtkvsscapture-V1-ndk.so",
@@ -101,7 +104,9 @@ public final class VssLumaCapture implements AutoCloseable {
             "libhidlbase.so",
             "libc++.so",
             "libvndksupport.so",
-            "android.hardware.common-V2-ndk.so"
+            "android.hardware.common-V2-ndk.so",
+            "libdl_android.so",
+            "ld-android.so"
     };
 
     private static ClassLoader sVssClassLoader;

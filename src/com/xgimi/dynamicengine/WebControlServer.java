@@ -223,7 +223,7 @@ public final class WebControlServer {
             }
             if ("GET".equals(method) && "/api/auth".equals(path)) {
                 boolean authed = isSessionValid(sid);
-                sendJson(out, 200, "{\"authenticated\":" + authed + ",\"version\":\"1.5.0\"}", null);
+                sendJson(out, 200, "{\"authenticated\":" + authed + ",\"version\":\"1.5.1\"}", null);
                 return;
             }
             if ("POST".equals(method) && "/api/login".equals(path)) {
@@ -743,7 +743,7 @@ public final class WebControlServer {
         if (s == null) s = new ConfigStore.Settings();
         if (t == null) t = new DynamicEngineService.TelemetrySnapshot();
         StringBuilder sb = new StringBuilder(3000);
-        sb.append("{\"version\":\"1.5.0\",\"bypass\":").append(bypassActive).append(",\"settings\":{");
+        sb.append("{\"version\":\"1.5.1\",\"bypass\":").append(bypassActive).append(",\"settings\":{");
         sb.append("\"enabled\":").append(s.enabled);
         sb.append(",\"bypass\":").append(bypassActive);
         sb.append(",\"sdrDimmingFloor\":").append(s.sdrDimmingFloor);
@@ -992,7 +992,7 @@ public final class WebControlServer {
             + "<body>\n"
             + "<div class=\"wrap\">\n"
             + "  <div class=\"hdr\">\n"
-            + "    <div><div class=\"title\">XGIMI Titan Noir Dynamic Engine</div><div class=\"sub\">Live Histogram, EOTF/Gamma &amp; HDR10/SDR Remote &bull; v1.5.0</div></div>\n"
+            + "    <div><div class=\"title\">XGIMI Titan Noir Dynamic Engine</div><div class=\"sub\">Live Histogram, EOTF/Gamma &amp; HDR10/SDR Remote &bull; v1.5.1</div></div>\n"
             + "    <button id=\"btnLogout\" class=\"hidden\" style=\"flex:0 0 auto;padding:7px 12px;font-size:12px;\">Lock</button>\n"
             + "  </div>\n"
             + "  <div id=\"loginView\" class=\"card\">\n"

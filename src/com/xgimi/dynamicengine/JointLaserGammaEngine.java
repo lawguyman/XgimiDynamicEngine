@@ -187,11 +187,13 @@ public final class JointLaserGammaEngine {
 
         boolean subtitleOnlyBlack = (m.linearAplPct < 0.08) && (m.p995LumaPct < 8.0) && (m.maxRgb > 110);
 
+        boolean nonBlackFrame = (m.maxRgb > 32) || (m.linearAplPct > 0.2);
+
         // 2. First frame initialization
         if (smoothedL < 0.0) {
             smoothedL = lRaw;
             lastTickMs = nowMs;
-            staticHoldStartMs = (!m.shotCutDetected && m.sceneDiffPct <= STATIC_DIFF_THRESH) ? nowMs : -1L;
+            staticHoldStartMs = (nonBlackFrame && !m.shotCutDetected && m.sceneDiffPct <= STATIC_DIFF_THRESH) ? nowMs : -1L;
             pushDemand(yDemand);
             return buildResult(lRaw, smoothedL, yDemand, bScatterNits, false, 0.0,
                     subtitleOnlyBlack, false, dynIris, safeCeiling, safeFloor, isHdr, cfg);
@@ -202,9 +204,10 @@ public final class JointLaserGammaEngine {
                 : 40.0;
         lastTickMs = nowMs;
 
-        // 3. Static UI Hold (menus/pause freeze dimming so OSD stays stable while live LUT sliders still work)
+        // 3. Static UI Hold (menus/pause freeze dimming so OSD stays stable while live LUT sliders still work;
+        // pure-black / near-black frames never trigger hold so FFTB fade-outs and blackouts are uninterrupted)
         boolean staticHold = false;
-        if (!m.shotCutDetected && m.sceneDiffPct <= STATIC_DIFF_THRESH) {
+        if (nonBlackFrame && !m.shotCutDetected && m.sceneDiffPct <= STATIC_DIFF_THRESH) {
             if (staticHoldStartMs < 0L) staticHoldStartMs = nowMs;
             if ((nowMs - staticHoldStartMs) >= STATIC_HOLD_DELAY_MS) {
                 staticHold = true;

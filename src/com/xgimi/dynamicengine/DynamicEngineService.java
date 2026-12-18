@@ -536,6 +536,7 @@ public final class DynamicEngineService extends Service {
         long lastStatusPollMs = 0L;
         long lastVssRetryMs = 0L;
         int consecutiveCaptureFailures = 0;
+        int externalOverrideStreak = 0;
 
         while (workerRunning) {
             long tickStartNs = System.nanoTime();
@@ -574,23 +575,40 @@ public final class DynamicEngineService extends Service {
                     lastAppliedLaser = -1;
                     hasAppliedLut = false;
                     lastAppliedTrimHash = -1;
+                    externalOverrideStreak = 0;
                     DynamicLutSolver.buildInverseLut256(null, invAppliedLut256);
                     prevHdr = nowHdr;
                 } else if (bridge.isDisplayReady()) {
                     // Track user brightness / Eco mode / Eye-Protection changes dynamically
                     int[] pollInfo = bridge.refreshDisplayBounds();
                     int nowMode = bridge.getRawDlpLumensMode();
+                    if (fftbEngine.isOwningLaser()) {
+                        externalOverrideStreak = 0;
+                    }
                     if (pollInfo != null && pollInfo[0] >= 100) {
                         boolean modeOrSliderChanged = (nowMode != trackedLumensMode)
                                 || (pollInfo[2] != trackedSysLvl);
-                        boolean externalLaserOverride = (lastAppliedLaser > 0)
-                                && !fftbEngine.isLaserBlanked()
-                                && (Math.abs(pollInfo[0] - lastAppliedLaser) >= 30);
-                        if (modeOrSliderChanged || externalLaserOverride) {
+                        boolean externalDelta = !fftbEngine.isOwningLaser()
+                                && (lastAppliedLaser > 0)
+                                && (Math.abs(pollInfo[0] - lastAppliedLaser) >= 40);
+                        if (externalDelta) {
+                            externalOverrideStreak++;
+                        } else {
+                            externalOverrideStreak = 0;
+                        }
+                        if (modeOrSliderChanged || externalOverrideStreak >= 2) {
                             trackedLumensMode = nowMode;
                             trackedSysLvl = pollInfo[2];
-                            baselineCeilingLaser = resolveCleanCeilingLaser(pollInfo);
+                            if (modeOrSliderChanged
+                                    && pollInfo[2] >= 1 && pollInfo[2] <= 10
+                                    && lastAppliedLaser > 0
+                                    && Math.abs(pollInfo[0] - lastAppliedLaser) < 40) {
+                                baselineCeilingLaser = Math.min(bridge.getMaxLaser(), pollInfo[2] * 100);
+                            } else {
+                                baselineCeilingLaser = resolveCleanCeilingLaser(pollInfo);
+                            }
                             lastAppliedLaser = -1;
+                            externalOverrideStreak = 0;
                             configStore.markHardwareSessionActive(
                                     baselineCeilingLaser, trackedLumensMode, trackedSysLvl);
                         }
@@ -687,7 +705,7 @@ public final class DynamicEngineService extends Service {
 
             // Evaluate FFTB first if enabled (suppressed on bypass or static UI hold)
             boolean fftbTookOwnership = false;
-            boolean allowFftbThisTick = fftbAllowed && (jointRes == null || !jointRes.staticUiHold);
+            boolean allowFftbThisTick = fftbAllowed && (fftbEngine.isOwningLaser() || jointRes == null || !jointRes.staticUiHold);
             int outLaser = (lastAppliedLaser > 0) ? lastAppliedLaser : baselineCeilingLaser;
             char[] outLut = hasAppliedLut ? lastAppliedBaseLut : idLutRef;
             double outGain = (jointRes != null) ? jointRes.lutResult.linearGain : 1.0;
