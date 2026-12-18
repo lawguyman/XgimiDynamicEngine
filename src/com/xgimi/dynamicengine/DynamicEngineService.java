@@ -37,7 +37,9 @@ public final class DynamicEngineService extends Service {
     public static final String ACTION_TOGGLE_HUD = "com.xgimi.dynamicengine.TOGGLE_HUD";
     public static final String ACTION_TOGGLE_BYPASS = "com.xgimi.dynamicengine.TOGGLE_BYPASS";
 
-    private static final long TICK_MS = 66L;
+    private static final long TICK_STEADY_MS = 40L; // ~25 Hz cinema-matched cadence
+    private static final long TICK_FADE_MS = 25L;   // 40 Hz smooth perceptual FFTB fading
+    private static final int MAX_TRANSIENT_CAPTURE_FAILS = 3;
     private static final int HW_MIN_LASER = XgimiHardwareBridge.FINE_MIN_LASER;
     private static final int FFTB_ENTRY_FRAMES = 1;
 
@@ -60,6 +62,7 @@ public final class DynamicEngineService extends Service {
         public int ceilingLaser = 1000;
         public int appliedLaser = 1000;
         public double targetOpticalRatio = 1.0;
+        public double intraSceneScatterNits = 0.0;
         public int[] hwCurrentRgb;
 
         public boolean lutCompActive;
@@ -126,6 +129,14 @@ public final class DynamicEngineService extends Service {
         }
     }
 
+    /** Notifies live overlay if RemoteHotkeyService unbinds so no dead A11y Context leaks. */
+    public static void onAccessibilityUnbound() {
+        DynamicEngineService inst = sInstance;
+        if (inst != null && inst.overlay != null) {
+            inst.overlay.onAccessibilityUnbound();
+        }
+    }
+
     private volatile boolean workerRunning;
     private volatile boolean bypassActive = false;
     private Thread workerThread;
@@ -144,10 +155,17 @@ public final class DynamicEngineService extends Service {
 
     private int baselineCeilingLaser = 1000;
     private int baselineGammaLevel = -1;
+    private boolean baselineGammaWasHdr = false;
     private int lastAppliedLaser = -1;
-    private char[] lastAppliedLut = null;
+    private boolean hasAppliedLut = false;
+    private final char[] lastAppliedBaseLut = new char[256];
+    private final int[] invAppliedLut256 = new int[256];
+    private final char[] trimRLut = new char[256];
+    private final char[] trimGLut = new char[256];
+    private final char[] trimBLut = new char[256];
     private int lastAppliedTrimHash = -1;
     private int lastResumeLaser = 200;
+    private boolean laserGateNeedsOpenRetry = false;
     private int dbleSuppressCount = 0;
     private long lastDbleSuppressAttemptMs = -1L;
 
@@ -471,20 +489,34 @@ public final class DynamicEngineService extends Service {
         bridge = new XgimiHardwareBridge();
         bridge.connect();
 
+        int trackedLumensMode = -1;
+        int trackedSysLvl = -1;
+
         if (bridge.isDisplayReady()) {
             // Ensure laser output is awake if recovered from blanked state
             if (bridge.getScreenOnOffState() == 0) {
-                bridge.setLaserOutputEnabled(true);
+                ensureLaserGateOpen();
             }
-            baselineCeilingLaser = readUserCeilingLaser();
+            int[] initInfo = bridge.refreshDisplayBounds();
+            trackedLumensMode = bridge.getRawDlpLumensMode();
+            trackedSysLvl = (initInfo != null) ? initInfo[2] : -1;
+            baselineCeilingLaser = resolveStartupCeilingLaser(initInfo, trackedLumensMode, trackedSysLvl);
+            configStore.markHardwareSessionActive(baselineCeilingLaser, trackedLumensMode, trackedSysLvl);
         }
+
+        boolean prevHdr = bridge.isTvReady() && bridge.isPlayingHdr();
         if (bridge.isTvReady()) {
             baselineGammaLevel = bridge.getTvGammaLevel();
+            baselineGammaWasHdr = prevHdr;
+        } else {
+            baselineGammaLevel = -1;
         }
 
         lastAppliedLaser = -1;
-        lastAppliedLut = null;
+        hasAppliedLut = false;
         lastAppliedTrimHash = -1;
+        laserGateNeedsOpenRetry = false;
+        DynamicLutSolver.buildInverseLut256(null, invAppliedLut256);
         dbleSuppressCount = 0;
         lastDbleSuppressAttemptMs = -1L;
         lastResumeLaser = Math.min(baselineCeilingLaser, Math.max(HW_MIN_LASER, baselineCeilingLaser / 3));
@@ -496,7 +528,6 @@ public final class DynamicEngineService extends Service {
                 initCfg == null || initCfg.blockNativeDble,
                 SystemClock.elapsedRealtime());
 
-        boolean prevHdr = bridge.isTvReady() && bridge.isPlayingHdr();
         int hdrType = bridge.isTvReady() ? bridge.getHdrType() : 0;
         int picMode = bridge.isTvReady() ? bridge.getPictureMode() : -1;
         int hdrDyTone = bridge.isTvReady() ? bridge.getHdrDyToneStatus() : -1;
@@ -504,7 +535,7 @@ public final class DynamicEngineService extends Service {
 
         long lastStatusPollMs = 0L;
         long lastVssRetryMs = 0L;
-        int tickCount = 0;
+        int consecutiveCaptureFailures = 0;
 
         while (workerRunning) {
             long tickStartNs = System.nanoTime();
@@ -520,24 +551,50 @@ public final class DynamicEngineService extends Service {
                 }
                 boolean nowHdr = bridge.isTvReady() && bridge.isPlayingHdr();
                 if (nowHdr != prevHdr) {
-                    // Signal mode changed (SDR <-> HDR10): restore baseline briefly & re-latch ceiling/gamma
-                    if (fftbEngine.isLaserBlanked()) {
-                        bridge.setLaserOutputEnabled(true);
+                    // Signal mode changed (SDR <-> HDR10): pure RAM-only identity LUT reset (never touch NVRAM gamma)
+                    if (fftbEngine.isLaserBlanked() || laserGateNeedsOpenRetry) {
+                        ensureLaserGateOpen();
                     }
                     fftbEngine.reset();
                     jointEngine.reset();
-                    bridge.restoreIdentityLutAndGamma(baselineGammaLevel);
-                    try { Thread.sleep(150L); } catch (InterruptedException ignored) {}
+                    bridge.restoreIdentityLutOnly();
+                    try { Thread.sleep(150L); } catch (InterruptedException ignored) { break; }
                     if (bridge.isDisplayReady()) {
-                        baselineCeilingLaser = readUserCeilingLaser();
+                        int[] hdrInfo = bridge.refreshDisplayBounds();
+                        trackedLumensMode = bridge.getRawDlpLumensMode();
+                        trackedSysLvl = (hdrInfo != null) ? hdrInfo[2] : -1;
+                        baselineCeilingLaser = resolveCleanCeilingLaser(hdrInfo);
+                        configStore.markHardwareSessionActive(
+                                baselineCeilingLaser, trackedLumensMode, trackedSysLvl);
                     }
                     if (bridge.isTvReady()) {
                         baselineGammaLevel = bridge.getTvGammaLevel();
+                        baselineGammaWasHdr = nowHdr;
                     }
                     lastAppliedLaser = -1;
-                    lastAppliedLut = null;
+                    hasAppliedLut = false;
                     lastAppliedTrimHash = -1;
+                    DynamicLutSolver.buildInverseLut256(null, invAppliedLut256);
                     prevHdr = nowHdr;
+                } else if (bridge.isDisplayReady()) {
+                    // Track user brightness / Eco mode / Eye-Protection changes dynamically
+                    int[] pollInfo = bridge.refreshDisplayBounds();
+                    int nowMode = bridge.getRawDlpLumensMode();
+                    if (pollInfo != null && pollInfo[0] >= 100) {
+                        boolean modeOrSliderChanged = (nowMode != trackedLumensMode)
+                                || (pollInfo[2] != trackedSysLvl);
+                        boolean externalLaserOverride = (lastAppliedLaser > 0)
+                                && !fftbEngine.isLaserBlanked()
+                                && (Math.abs(pollInfo[0] - lastAppliedLaser) >= 30);
+                        if (modeOrSliderChanged || externalLaserOverride) {
+                            trackedLumensMode = nowMode;
+                            trackedSysLvl = pollInfo[2];
+                            baselineCeilingLaser = resolveCleanCeilingLaser(pollInfo);
+                            lastAppliedLaser = -1;
+                            configStore.markHardwareSessionActive(
+                                    baselineCeilingLaser, trackedLumensMode, trackedSysLvl);
+                        }
+                    }
                 }
                 if (bridge.isTvReady()) {
                     hdrType = bridge.getHdrType();
@@ -554,12 +611,17 @@ public final class DynamicEngineService extends Service {
                 openVssWithFallback();
             }
 
+            if (laserGateNeedsOpenRetry && !fftbEngine.isLaserBlanked()) {
+                ensureLaserGateOpen();
+            }
+
             boolean captured = false;
             boolean bypassNow = bypassActive;
             boolean fftbAllowed = cfg.fftbEnabled && !bypassNow && (overlay == null || !overlay.isPanelVisible());
             if (vssCapture != null && vssCapture.isOpen()) {
                 int sens = cfg.fftbSensitivity;
                 int hudSkipPx = (overlay != null) ? overlay.getHudExcludePx() : 0;
+                int effPeakNits = Math.max(50, Math.round(cfg.measuredPeakNits * (baselineCeilingLaser / 1000.0f)));
                 captured = vssCapture.capture(
                         metrics,
                         true,
@@ -570,37 +632,56 @@ public final class DynamicEngineService extends Service {
                         FftbEngine.wakeThresholdFor(sens),
                         hudSkipPx,
                         prevHdr,
-                        cfg.measuredPeakNits
+                        effPeakNits,
+                        vssCapture.isPreLutPoint() ? null : invAppliedLut256
                 );
-                if (!captured) {
-                    closeCaptureQuietly();
+                if (captured) {
+                    consecutiveCaptureFailures = 0;
+                } else {
+                    consecutiveCaptureFailures++;
+                    if (consecutiveCaptureFailures >= MAX_TRANSIENT_CAPTURE_FAILS) {
+                        closeCaptureQuietly();
+                    }
                 }
             } else {
                 metrics.reset();
+                consecutiveCaptureFailures = MAX_TRANSIENT_CAPTURE_FAILS;
             }
 
-            // Fail-safe wake if frames went stale while blanked
+            char[] idLutRef = DynamicLutSolver.sharedIdentityLut();
+
+            // Fail-safe wake if frames went stale while blanked or capture dropped out
             if (fftbAllowed) {
                 int failAction = fftbEngine.checkStaleFailsafe(nowMs);
-                if (failAction == FftbEngine.ACTION_OPEN_LASER) {
-                    commitLutIfChanged(DynamicLutSolver.buildIdentityLut(), lastResumeLaser, true, cfg);
-                    bridge.setLaserLevel(lastResumeLaser);
-                    bridge.setLaserOutputEnabled(true);
-                    lastAppliedLaser = lastResumeLaser;
+                if (failAction != FftbEngine.ACTION_KEEP
+                        || (!captured && consecutiveCaptureFailures >= MAX_TRANSIENT_CAPTURE_FAILS
+                                && fftbEngine.isOwningLaser())) {
+                    boolean wasBlanked = (failAction == FftbEngine.ACTION_OPEN_LASER)
+                            || fftbEngine.isLaserBlanked();
+                    fftbEngine.reset();
+                    commitLutAndLaserOrdered(idLutRef, baselineCeilingLaser, true, cfg);
+                    if (wasBlanked || laserGateNeedsOpenRetry) {
+                        ensureLaserGateOpen();
+                    }
                     jointEngine.reset();
                 }
             } else if (fftbEngine.isOwningLaser()) {
-                if (fftbEngine.isLaserBlanked()) {
-                    bridge.setLaserOutputEnabled(true);
+                if (fftbEngine.isLaserBlanked() || laserGateNeedsOpenRetry) {
+                    ensureLaserGateOpen();
                 }
                 fftbEngine.reset();
             }
 
             JointLaserGammaEngine.StepResult jointRes = null;
-            if (captured && !bypassNow) {
-                jointRes = jointEngine.step(metrics, nowMs, prevHdr, baselineCeilingLaser, cfg);
-                if (jointRes.targetLaser > HW_MIN_LASER) {
-                    lastResumeLaser = jointRes.targetLaser;
+            if (!bypassNow) {
+                if (captured) {
+                    jointRes = jointEngine.step(metrics, nowMs, prevHdr, baselineCeilingLaser, cfg);
+                    if (jointRes.targetLaser > HW_MIN_LASER) {
+                        lastResumeLaser = jointRes.targetLaser;
+                    }
+                } else if (consecutiveCaptureFailures >= MAX_TRANSIENT_CAPTURE_FAILS) {
+                    // Smoothly recover laser & LUT to 1.0 baseline when VSS is blocked (e.g. DRM/HDCP)
+                    jointRes = jointEngine.step(null, nowMs, prevHdr, baselineCeilingLaser, cfg);
                 }
             }
 
@@ -608,23 +689,21 @@ public final class DynamicEngineService extends Service {
             boolean fftbTookOwnership = false;
             boolean allowFftbThisTick = fftbAllowed && (jointRes == null || !jointRes.staticUiHold);
             int outLaser = (lastAppliedLaser > 0) ? lastAppliedLaser : baselineCeilingLaser;
-            char[] outLut = (lastAppliedLut != null) ? lastAppliedLut : DynamicLutSolver.buildIdentityLut();
+            char[] outLut = hasAppliedLut ? lastAppliedBaseLut : idLutRef;
             double outGain = (jointRes != null) ? jointRes.lutResult.linearGain : 1.0;
             double outRatio = (jointRes != null) ? jointRes.appliedOpticalRatio : 1.0;
 
             if (bypassNow) {
-                char[] idLut = DynamicLutSolver.buildIdentityLut();
-                commitLaserIfChanged(baselineCeilingLaser);
-                commitLutIfChanged(idLut, baselineCeilingLaser, true, cfg);
+                commitLutAndLaserOrdered(idLutRef, baselineCeilingLaser, true, cfg);
                 outLaser = baselineCeilingLaser;
-                outLut = idLut;
+                outLut = idLutRef;
                 outGain = 1.0;
                 outRatio = 1.0;
-            } else if (allowFftbThisTick) {
+            } else if (allowFftbThisTick && captured) {
                 int curLaserForFade = (lastAppliedLaser > 0) ? lastAppliedLaser : baselineCeilingLaser;
                 int resumeTarget = (jointRes != null) ? jointRes.targetLaser : lastResumeLaser;
                 FftbEngine.Step fStep = fftbEngine.evaluateWithFade(
-                        captured ? metrics : null,
+                        metrics,
                         nowMs,
                         cfg.fftbSensitivity,
                         FFTB_ENTRY_FRAMES,
@@ -636,31 +715,39 @@ public final class DynamicEngineService extends Service {
 
                 if (fStep.action == FftbEngine.ACTION_CLOSE_LASER) {
                     fftbTookOwnership = true;
-                    char[] idLut = DynamicLutSolver.buildIdentityLut();
-                    commitLutIfChanged(idLut, fStep.fadeBacklight, true, cfg);
                     commitLaserIfChanged(fStep.fadeBacklight);
+                    commitLutIfChanged(idLutRef, fStep.fadeBacklight, true, cfg);
                     bridge.setLaserOutputEnabled(false);
                     outLaser = fStep.fadeBacklight;
-                    outLut = idLut;
+                    outLut = idLutRef;
                     outGain = 1.0;
                 } else if (fStep.action == FftbEngine.ACTION_OPEN_LASER) {
                     fftbTookOwnership = true;
-                    char[] baseLut = (jointRes != null) ? jointRes.lutResult.lut : DynamicLutSolver.buildIdentityLut();
+                    if (fStep.handoffToEngine) {
+                        // Instant wake: snap JointEngine immediately to new frame so bright titles never clip
+                        jointEngine.reset();
+                        jointRes = jointEngine.step(metrics, nowMs, prevHdr, baselineCeilingLaser, cfg);
+                    }
+                    int wakeLaser = (fStep.handoffToEngine && jointRes != null)
+                            ? jointRes.targetLaser : fStep.fadeBacklight;
+                    char[] baseLut = (jointRes != null) ? jointRes.lutResult.lut : idLutRef;
+                    double baseGain = (jointRes != null) ? jointRes.lutResult.linearGain : 1.0;
                     char[] wakeLut = DynamicLutSolver.blendWithIdentity(baseLut, fStep.fadeCompScale);
-                    commitLaserIfChanged(fStep.fadeBacklight);
-                    commitLutIfChanged(wakeLut, fStep.fadeBacklight, false, cfg);
-                    bridge.setLaserOutputEnabled(true);
-                    outLaser = fStep.fadeBacklight;
+                    commitLaserIfChanged(wakeLaser);
+                    commitLutIfChanged(wakeLut, wakeLaser, false, cfg);
+                    ensureLaserGateOpen();
+                    outLaser = wakeLaser;
                     outLut = wakeLut;
+                    outGain = 1.0 + (baseGain - 1.0) * fStep.fadeCompScale;
                 } else if (fStep.action == FftbEngine.ACTION_FADE_STEP) {
                     fftbTookOwnership = true;
-                    char[] baseLut = (jointRes != null) ? jointRes.lutResult.lut : DynamicLutSolver.buildIdentityLut();
+                    char[] baseLut = (jointRes != null) ? jointRes.lutResult.lut : idLutRef;
+                    double baseGain = (jointRes != null) ? jointRes.lutResult.linearGain : 1.0;
                     char[] fadeLut = DynamicLutSolver.blendWithIdentity(baseLut, fStep.fadeCompScale);
-                    // Phase-aligned: laser first, LUT second
-                    commitLaserIfChanged(fStep.fadeBacklight);
-                    commitLutIfChanged(fadeLut, fStep.fadeBacklight, false, cfg);
+                    commitLutAndLaserOrdered(fadeLut, fStep.fadeBacklight, false, cfg);
                     outLaser = fStep.fadeBacklight;
                     outLut = fadeLut;
+                    outGain = 1.0 + (baseGain - 1.0) * fStep.fadeCompScale;
                 } else if (fftbEngine.isLaserBlanked()) {
                     fftbTookOwnership = true;
                     outLaser = HW_MIN_LASER;
@@ -668,11 +755,9 @@ public final class DynamicEngineService extends Service {
                 }
             }
 
-            // Normal Joint Engine commit (when neither Bypass nor FFTB owns the laser)
+            // Normal Joint Engine commit (direction-aware laser/LUT ordering)
             if (!bypassNow && !fftbTookOwnership && jointRes != null) {
-                // Critical Phase Alignment: write laser FIRST (~46ms FPGA), then LUT (~0.6ms)
-                commitLaserIfChanged(jointRes.targetLaser);
-                commitLutIfChanged(jointRes.lutResult.lut, jointRes.targetLaser, false, cfg);
+                commitLutAndLaserOrdered(jointRes.lutResult.lut, jointRes.targetLaser, false, cfg);
                 outLaser = jointRes.targetLaser;
                 outLut = jointRes.lutResult.lut;
                 outGain = jointRes.lutResult.linearGain;
@@ -703,6 +788,7 @@ public final class DynamicEngineService extends Service {
             snap.ceilingLaser = baselineCeilingLaser;
             snap.appliedLaser = outLaser;
             snap.targetOpticalRatio = outRatio;
+            snap.intraSceneScatterNits = (jointRes != null) ? jointRes.intraSceneScatterNits : 0.0;
             snap.hwCurrentRgb = cachedHwRgb;
             snap.lutCompActive = !bypassNow && cfg.lutCompEnabled(prevHdr) && !fftbEngine.isLaserBlanked();
             snap.linearGain = outGain;
@@ -712,7 +798,7 @@ public final class DynamicEngineService extends Service {
             snap.highlightKneePct = cfg.highlightKneePct(prevHdr);
             snap.measuredPeakNits = cfg.measuredPeakNits;
             snap.lowEndLutLiftPct = bypassNow ? 0 : cfg.lowEndLutLiftPct(prevHdr);
-            snap.trimBlendPct = bypassNow ? 0 : (int) Math.round(computeTrimBlend(outLaser) * 100.0);
+            snap.trimBlendPct = bypassNow ? 0 : (int) Math.round(DynamicLutSolver.lowLaserTrimBlend(outLaser) * 100.0);
             snap.rTrimPct = cfg.lowLaserRedTrimPct;
             snap.gTrimPct = cfg.lowLaserGreenTrimPct;
             snap.bTrimPct = cfg.lowLaserBlueTrimPct;
@@ -765,9 +851,11 @@ public final class DynamicEngineService extends Service {
                 overlay.updateTelemetry(snap);
             }
 
-            tickCount++;
+            int fState = fftbEngine.getState();
+            long targetTickMs = (fState == FftbEngine.STATE_FADING_OUT || fState == FftbEngine.STATE_FADING_IN)
+                    ? TICK_FADE_MS : TICK_STEADY_MS;
             long elapsedMs = tickElapsedNs / 1_000_000L;
-            long sleepMs = Math.max(8L, TICK_MS - elapsedMs);
+            long sleepMs = Math.max(4L, targetTickMs - elapsedMs);
             try {
                 Thread.sleep(sleepMs);
             } catch (InterruptedException ignored) {
@@ -794,14 +882,40 @@ public final class DynamicEngineService extends Service {
         return curType;
     }
 
-    private int readUserCeilingLaser() {
+    private int resolveStartupCeilingLaser(int[] info, int curMode, int curSysLvl) {
+        int cleanRead = resolveCleanCeilingLaser(info);
+        if (configStore.isHardwareSessionDirty()
+                && curMode == configStore.getSavedLumensMode()
+                && curSysLvl == configStore.getSavedSysLevel()) {
+            return Math.min(bridge.getMaxLaser(),
+                    Math.max(cleanRead, configStore.getSavedCeilingLaser(cleanRead)));
+        }
+        return cleanRead;
+    }
+
+    private int resolveCleanCeilingLaser(int[] info) {
         int maxL = bridge.getMaxLaser();
-        int[] info = bridge.readUserLumens1000();
-        if (info != null && info[2] >= 1 && info[2] <= 10) {
-            int ceiling = info[2] * 100;
-            return Math.min(info[1] >= 100 ? info[1] : maxL, ceiling);
+        if (info != null) {
+            if (info[1] >= 100) {
+                maxL = Math.min(XgimiHardwareBridge.FINE_MAX_LASER, info[1]);
+            }
+            if (info[0] >= 100) {
+                return Math.min(maxL, info[0]);
+            }
         }
         return maxL;
+    }
+
+    private void commitLutAndLaserOrdered(char[] lut, int targetLaser, boolean skipTrim, ConfigStore.Settings cfg) {
+        if (lastAppliedLaser > 0 && targetLaser < lastAppliedLaser) {
+            // Dropping laser: lower physical laser first so high-gain LUT never flashes at old laser power
+            commitLaserIfChanged(targetLaser);
+            commitLutIfChanged(lut, targetLaser, skipTrim, cfg);
+        } else {
+            // Raising/steady laser: lower LUT gain first before raising physical laser power
+            commitLutIfChanged(lut, targetLaser, skipTrim, cfg);
+            commitLaserIfChanged(targetLaser);
+        }
     }
 
     private void commitLaserIfChanged(int targetLaser) {
@@ -813,55 +927,49 @@ public final class DynamicEngineService extends Service {
         }
     }
 
-    private static double computeTrimBlend(int laserLevel) {
-        if (laserLevel <= 0 || laserLevel >= 250) return 0.0;
-        if (laserLevel <= 30) return 1.0;
-        if (laserLevel <= 100) return 1.0 - 0.35 * ((laserLevel - 30.0) / 70.0);
-        return 0.65 * ((250.0 - laserLevel) / 150.0);
-    }
-
     private void commitLutIfChanged(char[] lut, int targetLaser, boolean skipTrim, ConfigStore.Settings cfg) {
         if (lut == null || lut.length != 256) return;
-        double blend = skipTrim ? 0.0 : computeTrimBlend(targetLaser);
-        int blendQ = (int) Math.round(blend * 100.0);
-        int trimHash = skipTrim ? 0 : (cfg.lowLaserRedTrimPct * 31000
-                + cfg.lowLaserGreenTrimPct * 1000
-                + cfg.lowLaserBlueTrimPct * 31
-                + cfg.rgbTrimMode * 7
-                + blendQ);
+        int trimHash = skipTrim ? 0 : DynamicLutSolver.computeRgbTrimHash(
+                cfg.lowLaserRedTrimPct, cfg.lowLaserGreenTrimPct, cfg.lowLaserBlueTrimPct,
+                cfg.rgbTrimMode, targetLaser);
 
-        if (lastAppliedLut == null || !Arrays.equals(lastAppliedLut, lut) || trimHash != lastAppliedTrimHash) {
-            boolean sent;
-            if (skipTrim || blend < 0.005 || (cfg.lowLaserRedTrimPct == 0
-                    && cfg.lowLaserGreenTrimPct == 0 && cfg.lowLaserBlueTrimPct == 0)) {
-                sent = bridge.setGammaLut256(lut);
-            } else {
-                char[] rLut = applyChannelTrim(lut, cfg.lowLaserRedTrimPct * blend / 100.0, cfg.rgbTrimMode);
-                char[] gLut = applyChannelTrim(lut, cfg.lowLaserGreenTrimPct * blend / 100.0, cfg.rgbTrimMode);
-                char[] bLut = applyChannelTrim(lut, cfg.lowLaserBlueTrimPct * blend / 100.0, cfg.rgbTrimMode);
-                sent = bridge.setGammaLut256Rgb(rLut, gLut, bLut);
-            }
+        if (!hasAppliedLut || !Arrays.equals(lastAppliedBaseLut, lut) || trimHash != lastAppliedTrimHash) {
+            boolean asymmetric = !skipTrim && DynamicLutSolver.applyRgbTrim(
+                    lut,
+                    cfg.lowLaserRedTrimPct,
+                    cfg.lowLaserGreenTrimPct,
+                    cfg.lowLaserBlueTrimPct,
+                    cfg.rgbTrimMode,
+                    targetLaser,
+                    trimRLut,
+                    trimGLut,
+                    trimBLut
+            );
+            boolean sent = asymmetric
+                    ? bridge.setGammaLut256Rgb(trimRLut, trimGLut, trimBLut)
+                    : bridge.setGammaLut256(lut);
             if (sent) {
-                lastAppliedLut = Arrays.copyOf(lut, 256);
+                System.arraycopy(lut, 0, lastAppliedBaseLut, 0, 256);
+                DynamicLutSolver.buildInverseLut256(lut, invAppliedLut256);
+                hasAppliedLut = true;
                 lastAppliedTrimHash = trimHash;
             }
         }
     }
 
-    private static char[] applyChannelTrim(char[] src, double adj, int trimMode) {
-        if (Math.abs(adj) < 0.0005) return src;
-        char[] out = new char[256];
-        out[0] = 0;
-        boolean shadowBias = (trimMode == ConfigStore.TRIM_MODE_SHADOW_BIAS);
-        for (int i = 1; i < 256; i++) {
-            double w = shadowBias ? (0.35 + 0.65 * (1.0 - (i / 255.0))) : 1.0;
-            double scale = 1.0 + adj * w;
-            int q = (int) Math.round(src[i] * scale);
-            if (q < out[i - 1]) q = out[i - 1];
-            if (q > 4095) q = 4095;
-            out[i] = (char) q;
+    private boolean ensureLaserGateOpen() {
+        if (bridge.setLaserOutputEnabled(true)) {
+            laserGateNeedsOpenRetry = false;
+            return true;
         }
-        return out;
+        Log.w(TAG, "setLaserOutputEnabled(true) failed; reconnecting HAL and retrying");
+        bridge.connect();
+        if (bridge.setLaserOutputEnabled(true)) {
+            laserGateNeedsOpenRetry = false;
+            return true;
+        }
+        laserGateNeedsOpenRetry = true;
+        return false;
     }
 
     private void restoreHardwareBaseline() {
@@ -871,18 +979,20 @@ public final class DynamicEngineService extends Service {
                 bridge.connect();
             }
             if (bridge.isDisplayReady()) {
-                bridge.setLaserOutputEnabled(true);
+                ensureLaserGateOpen();
                 bridge.setLaserLevel(baselineCeilingLaser);
             }
             if (bridge.isLutReady() || bridge.isTvReady()) {
-                bridge.restoreIdentityLutAndGamma(baselineGammaLevel);
+                bridge.restoreIdentityLutAndGamma(baselineGammaLevel, baselineGammaWasHdr);
             }
+            configStore.markHardwareSessionClean();
         } catch (Throwable t) {
             Log.w(TAG, "restoreHardwareBaseline err: " + t.getMessage());
         }
         lastAppliedLaser = -1;
-        lastAppliedLut = null;
+        hasAppliedLut = false;
         lastAppliedTrimHash = -1;
+        DynamicLutSolver.buildInverseLut256(null, invAppliedLut256);
     }
 
     private void openVssWithFallback() {

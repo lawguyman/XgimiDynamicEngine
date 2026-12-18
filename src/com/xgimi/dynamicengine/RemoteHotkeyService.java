@@ -91,6 +91,15 @@ public final class RemoteHotkeyService extends AccessibilityService {
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
+        if (event == null) return;
+        if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            CharSequence pkg = event.getPackageName();
+            // Cancel pending hold timer if the OS or foreground app already opened a menu/dialog.
+            if (pkg != null && !"com.xgimi.dynamicengine".contentEquals(pkg)
+                    && holdKeyCode != -1 && !holdTriggered) {
+                cancelPendingHold();
+            }
+        }
     }
 
     @Override
@@ -108,6 +117,7 @@ public final class RemoteHotkeyService extends AccessibilityService {
         }
         sConnected = false;
         sInstance = null;
+        DynamicEngineService.onAccessibilityUnbound();
         return super.onUnbind(intent);
     }
 

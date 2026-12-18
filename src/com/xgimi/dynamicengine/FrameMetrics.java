@@ -11,6 +11,7 @@ public final class FrameMetrics {
 
     public boolean valid;
     public boolean pixelExact;
+    public boolean preLutCapture = true;
     public String backendName = "none";
 
     // Core scene statistics (0..100%)
@@ -99,6 +100,7 @@ public final class FrameMetrics {
         FrameMetrics c = new FrameMetrics();
         c.valid = valid;
         c.pixelExact = pixelExact;
+        c.preLutCapture = preLutCapture;
         c.backendName = backendName;
         c.meanLumaPct = meanLumaPct;
         c.linearAplPct = linearAplPct;

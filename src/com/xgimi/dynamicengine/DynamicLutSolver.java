@@ -49,6 +49,10 @@ public final class DynamicLutSolver {
         return Arrays.copyOf(IDENTITY_LUT, LUT_SIZE);
     }
 
+    static char[] sharedIdentityLut() {
+        return IDENTITY_LUT;
+    }
+
     private static char[] buildIdentityLutInternal() {
         char[] out = new char[LUT_SIZE];
         for (int i = 0; i < LUT_SIZE; i++) {
@@ -289,6 +293,109 @@ public final class DynamicLutSolver {
         }
         out[LUT_SIZE - 1] = MAX_LUT_VAL;
         return out;
+    }
+
+    /**
+     * Builds a 256-entry 8-bit inverse LUT (post-LUT 0..255 -> pre-LUT 0..255) in O(256) time.
+     * Prevents closed-loop brightness pumping if VSSCapture ever falls back to post-LUT MAIN.
+     */
+    public static void buildInverseLut256(char[] forwardLut, int[] outInv256) {
+        if (outInv256 == null || outInv256.length < LUT_SIZE) return;
+        if (forwardLut == null || forwardLut.length != LUT_SIZE) {
+            for (int v = 0; v < LUT_SIZE; v++) outInv256[v] = v;
+            return;
+        }
+        int idx = 0;
+        for (int v = 0; v < LUT_SIZE; v++) {
+            int target12 = (v * MAX_LUT_VAL + 127) / 255;
+            while (idx < LUT_SIZE - 1 && forwardLut[idx + 1] < target12) {
+                idx++;
+            }
+            if (idx < LUT_SIZE - 1) {
+                int d0 = Math.abs(target12 - forwardLut[idx]);
+                int d1 = Math.abs(forwardLut[idx + 1] - target12);
+                outInv256[v] = (d1 < d0) ? (idx + 1) : idx;
+            } else {
+                outInv256[v] = LUT_SIZE - 1;
+            }
+        }
+        outInv256[0] = 0;
+        outInv256[LUT_SIZE - 1] = LUT_SIZE - 1;
+    }
+
+    /** Computes low-laser RGB trim blend weight [0..1] (active below 250/1000). */
+    public static double lowLaserTrimBlend(int targetLaser) {
+        if (targetLaser <= 0 || targetLaser >= 250) return 0.0;
+        if (targetLaser <= 30) return 1.0;
+        if (targetLaser <= 100) return 1.0 - 0.35 * ((targetLaser - 30.0) / 70.0);
+        return 0.65 * ((250.0 - targetLaser) / 150.0);
+    }
+
+    /** Collision-free bit-packed hash for low-laser RGB white-point trim state. */
+    public static int computeRgbTrimHash(int trimRPct, int trimGPct, int trimBPct, int trimMode, int targetLaser) {
+        if (trimRPct == 0 && trimGPct == 0 && trimBPct == 0) return 0;
+        int blendQ = (int) Math.round(lowLaserTrimBlend(targetLaser) * 100.0);
+        if (blendQ <= 0) return 0;
+        return (1 << 25)
+                | ((trimMode & 1) << 24)
+                | (((trimRPct + 16) & 0x1F) << 17)
+                | (((trimGPct + 16) & 0x1F) << 12)
+                | (((trimBPct + 16) & 0x1F) << 7)
+                | (blendQ & 0x7F);
+    }
+
+    /**
+     * Applies white-point normalized per-channel RGB balance trim into pre-allocated buffers.
+     * Normalizing by max(1.0, gR, gG, gB) ensures all scales <= 1.0 so channels never clip early
+     * at 4095 or violate monotonicity, while preserving exact R:G:B ratios and Shadow-Bias weighting.
+     */
+    public static boolean applyRgbTrim(
+            char[] src,
+            int trimRPct,
+            int trimGPct,
+            int trimBPct,
+            int trimMode,
+            int targetLaser,
+            char[] outR,
+            char[] outG,
+            char[] outB
+    ) {
+        if (trimRPct == 0 && trimGPct == 0 && trimBPct == 0) return false;
+        double blend = lowLaserTrimBlend(targetLaser);
+        if (blend < 0.005) return false;
+
+        boolean shadowBias = (trimMode == ConfigStore.TRIM_MODE_SHADOW_BIAS);
+        double adjR = (trimRPct / 100.0) * blend;
+        double adjG = (trimGPct / 100.0) * blend;
+        double adjB = (trimBPct / 100.0) * blend;
+        if (Math.abs(adjR) < 0.0005 && Math.abs(adjG) < 0.0005 && Math.abs(adjB) < 0.0005) {
+            return false;
+        }
+
+        outR[0] = 0;
+        outG[0] = 0;
+        outB[0] = 0;
+        for (int i = 1; i < LUT_SIZE; i++) {
+            double w = shadowBias ? (0.35 + 0.65 * (1.0 - (i / 255.0))) : 1.0;
+            double gR = Math.max(0.5, 1.0 + adjR * w);
+            double gG = Math.max(0.5, 1.0 + adjG * w);
+            double gB = Math.max(0.5, 1.0 + adjB * w);
+            double maxG = Math.max(1.0, Math.max(gR, Math.max(gG, gB)));
+            double sR = gR / maxG;
+            double sG = gG / maxG;
+            double sB = gB / maxG;
+            int base = src[i];
+            int qr = (int) Math.round(base * sR);
+            int qg = (int) Math.round(base * sG);
+            int qb = (int) Math.round(base * sB);
+            if (qr < outR[i - 1]) qr = outR[i - 1];
+            if (qg < outG[i - 1]) qg = outG[i - 1];
+            if (qb < outB[i - 1]) qb = outB[i - 1];
+            outR[i] = (char) Math.min(MAX_LUT_VAL, qr);
+            outG[i] = (char) Math.min(MAX_LUT_VAL, qg);
+            outB[i] = (char) Math.min(MAX_LUT_VAL, qb);
+        }
+        return true;
     }
 
     private static double smoothstep(double e0, double e1, double x) {

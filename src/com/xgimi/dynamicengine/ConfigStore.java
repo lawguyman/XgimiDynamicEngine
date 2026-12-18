@@ -35,6 +35,23 @@ public final class ConfigStore {
     public static final int FFTB_FADE_CINEMA = 2;
     public static final int FFTB_FADE_SLOW = 3;
 
+    // Optional physical Iris F-stop presets (used only when opticalScatterGuardEnabled == true)
+    public static final int IRIS_F20 = 0;
+    public static final int IRIS_F30 = 1;
+    public static final int IRIS_F40 = 2;
+    public static final int IRIS_F55 = 3;
+    public static final int IRIS_F70 = 4;
+    public static final int IRIS_DYNAMIC = 5;
+    public static final int IRIS_COUNT = 6;
+
+    private static final int[] DEFAULT_IRIS_NATIVE_CR = { 2200, 3000, 3900, 4900, 6000, 6000 };
+    private static final int[] DEFAULT_IRIS_ANSI_CR = { 600, 680, 760, 830, 900, 750 };
+
+    public static final int NATIVE_CR_MIN = 1000;
+    public static final int NATIVE_CR_MAX = 20000;
+    public static final int ANSI_CR_MIN = 150;
+    public static final int ANSI_CR_MAX = 1500;
+
     // VSSCapture points on MT5877
     public static final int CAPTURE_POINT_MAIN = 0;
     public static final int CAPTURE_POINT_MON_OUT = 1;
@@ -108,6 +125,16 @@ public final class ConfigStore {
     private static final String KEY_LOW_LASER_GREEN_TRIM = "low_laser_green_trim_pct";
     private static final String KEY_LOW_LASER_BLUE_TRIM = "low_laser_blue_trim_pct";
     private static final String KEY_BLOCK_NATIVE_DBLE = "block_native_dble";
+    private static final String KEY_OPTICAL_SCATTER_GUARD = "optical_scatter_guard_enabled";
+    private static final String KEY_IRIS_MODE = "iris_mode";
+    private static final String KEY_NATIVE_CONTRAST_RATIO = "native_contrast_ratio";
+    private static final String KEY_ANSI_CONTRAST_RATIO = "ansi_contrast_ratio";
+
+    // Crash/SIGKILL hardware baseline recovery keys
+    private static final String KEY_HW_DIRTY_SESSION = "hw_dirty_session";
+    private static final String KEY_HW_SAVED_CEILING = "hw_saved_ceiling_laser";
+    private static final String KEY_HW_SAVED_LUMENS_MODE = "hw_saved_lumens_mode";
+    private static final String KEY_HW_SAVED_SYS_LEVEL = "hw_saved_sys_level";
 
     public static final class Settings {
         public boolean enabled = false;
@@ -147,6 +174,18 @@ public final class ConfigStore {
         public int lowLaserGreenTrimPct = 0;     // -10..+10
         public int lowLaserBlueTrimPct = 0;      // -10..+10
         public boolean blockNativeDble = true;
+
+        // Optional ANSI optical scatter guard & Iris F-stop calibration (default OFF)
+        public boolean opticalScatterGuardEnabled = false;
+        public int irisMode = IRIS_F70;
+        public int nativeContrastRatio = 6000;   // 1000..20000:1
+        public int ansiContrastRatio = 900;      // 150..1500:1
+
+        public void applyIrisPreset(int nextIris) {
+            irisMode = clamp(nextIris, 0, IRIS_COUNT - 1);
+            nativeContrastRatio = DEFAULT_IRIS_NATIVE_CR[irisMode];
+            ansiContrastRatio = DEFAULT_IRIS_ANSI_CR[irisMode];
+        }
 
         public int dimmingFloor(boolean isHdr) { return isHdr ? hdrDimmingFloor : sdrDimmingFloor; }
         public int dimmingStrength(boolean isHdr) { return isHdr ? hdrDimmingStrength : sdrDimmingStrength; }
@@ -195,6 +234,10 @@ public final class ConfigStore {
             s.lowLaserGreenTrimPct = lowLaserGreenTrimPct;
             s.lowLaserBlueTrimPct = lowLaserBlueTrimPct;
             s.blockNativeDble = blockNativeDble;
+            s.opticalScatterGuardEnabled = opticalScatterGuardEnabled;
+            s.irisMode = irisMode;
+            s.nativeContrastRatio = nativeContrastRatio;
+            s.ansiContrastRatio = ansiContrastRatio;
             return s;
         }
     }
@@ -267,6 +310,13 @@ public final class ConfigStore {
         s.lowLaserBlueTrimPct = clamp(prefs.getInt(KEY_LOW_LASER_BLUE_TRIM, 0),
                 RGB_TRIM_MIN, RGB_TRIM_MAX);
         s.blockNativeDble = prefs.getBoolean(KEY_BLOCK_NATIVE_DBLE, true);
+        s.opticalScatterGuardEnabled = prefs.getBoolean(KEY_OPTICAL_SCATTER_GUARD, false);
+        s.irisMode = clamp(prefs.getInt(KEY_IRIS_MODE, IRIS_F70), 0, IRIS_COUNT - 1);
+        s.nativeContrastRatio = clamp(prefs.getInt(KEY_NATIVE_CONTRAST_RATIO,
+                DEFAULT_IRIS_NATIVE_CR[s.irisMode]), NATIVE_CR_MIN, NATIVE_CR_MAX);
+        s.ansiContrastRatio = clamp(prefs.getInt(KEY_ANSI_CONTRAST_RATIO,
+                DEFAULT_IRIS_ANSI_CR[s.irisMode]), ANSI_CR_MIN,
+                Math.min(ANSI_CR_MAX, s.nativeContrastRatio - 100));
         String pin = prefs.getString(KEY_WEB_UI_PIN, "");
         if (!isValidPin(pin)) {
             pin = generateRandomPin();
@@ -312,7 +362,44 @@ public final class ConfigStore {
                 .putInt(KEY_LOW_LASER_GREEN_TRIM, clamp(s.lowLaserGreenTrimPct, RGB_TRIM_MIN, RGB_TRIM_MAX))
                 .putInt(KEY_LOW_LASER_BLUE_TRIM, clamp(s.lowLaserBlueTrimPct, RGB_TRIM_MIN, RGB_TRIM_MAX))
                 .putBoolean(KEY_BLOCK_NATIVE_DBLE, s.blockNativeDble)
+                .putBoolean(KEY_OPTICAL_SCATTER_GUARD, s.opticalScatterGuardEnabled)
+                .putInt(KEY_IRIS_MODE, clamp(s.irisMode, 0, IRIS_COUNT - 1))
+                .putInt(KEY_NATIVE_CONTRAST_RATIO, clamp(s.nativeContrastRatio, NATIVE_CR_MIN, NATIVE_CR_MAX))
+                .putInt(KEY_ANSI_CONTRAST_RATIO, clamp(s.ansiContrastRatio, ANSI_CR_MIN,
+                        Math.min(ANSI_CR_MAX, clamp(s.nativeContrastRatio, NATIVE_CR_MIN, NATIVE_CR_MAX) - 100)))
                 .apply();
+    }
+
+    public synchronized void markHardwareSessionActive(int ceilingLaser, int lumensMode, int sysLevel) {
+        prefs.edit()
+                .putBoolean(KEY_HW_DIRTY_SESSION, true)
+                .putInt(KEY_HW_SAVED_CEILING, clamp(ceilingLaser, XgimiHardwareBridge.FINE_MIN_LASER, XgimiHardwareBridge.FINE_MAX_LASER))
+                .putInt(KEY_HW_SAVED_LUMENS_MODE, lumensMode)
+                .putInt(KEY_HW_SAVED_SYS_LEVEL, sysLevel)
+                .apply();
+    }
+
+    public synchronized void markHardwareSessionClean() {
+        prefs.edit()
+                .putBoolean(KEY_HW_DIRTY_SESSION, false)
+                .apply();
+    }
+
+    public synchronized boolean isHardwareSessionDirty() {
+        return prefs.getBoolean(KEY_HW_DIRTY_SESSION, false);
+    }
+
+    public synchronized int getSavedCeilingLaser(int fallback) {
+        return clamp(prefs.getInt(KEY_HW_SAVED_CEILING, fallback),
+                XgimiHardwareBridge.FINE_MIN_LASER, XgimiHardwareBridge.FINE_MAX_LASER);
+    }
+
+    public synchronized int getSavedLumensMode() {
+        return prefs.getInt(KEY_HW_SAVED_LUMENS_MODE, -1);
+    }
+
+    public synchronized int getSavedSysLevel() {
+        return prefs.getInt(KEY_HW_SAVED_SYS_LEVEL, -1);
     }
 
     public synchronized String rotateWebUiPin() {
@@ -372,10 +459,21 @@ public final class ConfigStore {
 
     public static String fftbFadeLabel(int f) {
         switch (f) {
-            case FFTB_FADE_INSTANT: return "Instant";
-            case FFTB_FADE_FAST: return "Fast";
-            case FFTB_FADE_SLOW: return "Slow";
-            default: return "Cinema";
+            case FFTB_FADE_INSTANT: return "Instant (0s)";
+            case FFTB_FADE_FAST: return "Fast (0.5s)";
+            case FFTB_FADE_SLOW: return "Slow (2.0s)";
+            default: return "Cinema (1.0s)";
+        }
+    }
+
+    public static String irisModeLabel(int mode) {
+        switch (mode) {
+            case IRIS_F20: return "f/2.0";
+            case IRIS_F30: return "f/3.0";
+            case IRIS_F40: return "f/4.0";
+            case IRIS_F55: return "f/5.5";
+            case IRIS_DYNAMIC: return "Dynamic Iris";
+            default: return "f/7.0";
         }
     }
 

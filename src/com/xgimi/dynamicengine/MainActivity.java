@@ -45,6 +45,8 @@ public final class MainActivity extends Activity {
     private Button btnSdrShadow;
     private Button btnSdrLowEndLift;
     private Button btnLaserCurve;
+    private Button btnScatterGuard;
+    private Button btnIrisMode;
     private Button btnTrimMode;
     private Button btnTrimRed;
     private Button btnTrimGreen;
@@ -130,7 +132,7 @@ public final class MainActivity extends Activity {
         LinearLayout titleBox = new LinearLayout(this);
         titleBox.setOrientation(LinearLayout.VERTICAL);
         TextView tvTitle = new TextView(this);
-        tvTitle.setText("XGIMI Dynamic Engine v1.4.4");
+        tvTitle.setText("XGIMI Dynamic Engine v1.5.0");
         tvTitle.setTextColor(Color.parseColor("#F1F5F9"));
         tvTitle.setTextSize(20f);
         tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
@@ -255,6 +257,14 @@ public final class MainActivity extends Activity {
             settings.laserCurveMode = (settings.laserCurveMode + 1) % 3;
             commitConfig();
         });
+        btnScatterGuard = makeButton(v -> {
+            settings.opticalScatterGuardEnabled = !settings.opticalScatterGuardEnabled;
+            commitConfig();
+        });
+        btnIrisMode = makeButton(v -> {
+            settings.applyIrisPreset((settings.irisMode + 1) % ConfigStore.IRIS_COUNT);
+            commitConfig();
+        });
         btnTrimMode = makeButton(v -> {
             settings.rgbTrimMode = (settings.rgbTrimMode + 1) % 2;
             commitConfig();
@@ -281,6 +291,8 @@ public final class MainActivity extends Activity {
             commitConfig();
         });
         leftCol.addView(btnLaserCurve, btnLp());
+        leftCol.addView(btnScatterGuard, btnLp());
+        leftCol.addView(btnIrisMode, btnLp());
         leftCol.addView(btnTrimMode, btnLp());
         leftCol.addView(btnTrimRed, btnLp());
         leftCol.addView(btnTrimGreen, btnLp());
@@ -427,6 +439,12 @@ public final class MainActivity extends Activity {
         btnSdrLowEndLift.setText("SDR Low-End LUT Lift: " + ConfigStore.lowEndLutLabel(settings.sdrLowEndLutLiftPct));
 
         btnLaserCurve.setText("Global Laser Curve: " + ConfigStore.laserCurveLabel(settings.laserCurveMode));
+        btnScatterGuard.setText("ANSI Scatter Guard (Opt): " + (settings.opticalScatterGuardEnabled ? "ON" : "OFF"));
+        btnScatterGuard.setTextColor(Color.parseColor(settings.opticalScatterGuardEnabled ? "#4ADE80" : "#F1F5F9"));
+        btnIrisMode.setText(String.format(Locale.US, "Iris Profile: %s (%d:1 / %d:1)",
+                ConfigStore.irisModeLabel(settings.irisMode),
+                settings.nativeContrastRatio, settings.ansiContrastRatio));
+        btnIrisMode.setVisibility(settings.opticalScatterGuardEnabled ? View.VISIBLE : View.GONE);
         btnTrimMode.setText("RGB Trim Weighting: " + ConfigStore.rgbTrimModeLabel(settings.rgbTrimMode));
         btnTrimRed.setText(String.format(Locale.US, "Low-Laser Red Trim: %+d%%", settings.lowLaserRedTrimPct));
         btnTrimGreen.setText(String.format(Locale.US, "Low-Laser Green Trim: %+d%%", settings.lowLaserGreenTrimPct));
@@ -517,6 +535,10 @@ public final class MainActivity extends Activity {
                 : "--";
         String errLine = (s.lastError != null && !s.lastError.isEmpty())
                 ? ("\nNote:         " + s.lastError) : "";
+        String scatterLine = settings.opticalScatterGuardEnabled
+                ? String.format(Locale.US, "ANSI Scatter: %.4f nits (%s)\n",
+                        s.intraSceneScatterNits, ConfigStore.irisModeLabel(settings.irisMode))
+                : "";
         String flagsStr = (s.bypassActive ? " [BYPASS]" : "")
                 + (s.staticUiHold ? " [STATIC HOLD]" : "")
                 + (s.varianceAntiPumpFactor > 0.35 ? String.format(Locale.US, " [ANTI-PUMP %.0f%%]", s.varianceAntiPumpFactor * 100.0) : "")
@@ -533,6 +555,7 @@ public final class MainActivity extends Activity {
                 + "LUT Samples:  [0]=%d [16]=%d [64]=%d [128]=%d\n"
                 + "RGB Trim:     R%+d%% G%+d%% B%+d%% (Blend %d%%)\n"
                 + "FFTB State:   %s (blanked=%s)\n"
+                + "%s"
                 + "Loop Time:    %.1f ms%s",
                 s.isHdr ? "HDR10" : "SDR", s.hdrType, s.pictureMode, s.hdrDyTone,
                 formatDbleType(s.nativeDbleType), s.dbleSuppressCount,
@@ -544,6 +567,7 @@ public final class MainActivity extends Activity {
                 s.lutSamples[0], s.lutSamples[1], s.lutSamples[2], s.lutSamples[3],
                 s.rTrimPct, s.gTrimPct, s.bTrimPct, s.trimBlendPct,
                 s.fftbState, s.laserBlanked ? "YES" : "NO",
+                scatterLine,
                 s.loopLatencyMs,
                 errLine));
     }

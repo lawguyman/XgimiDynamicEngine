@@ -71,17 +71,17 @@ public final class FftbEngine {
     public static long fadeOutDurationMs(int fadeMode) {
         switch (fadeMode) {
             case ConfigStore.FFTB_FADE_INSTANT: return 0L;
-            case ConfigStore.FFTB_FADE_FAST: return 300L;
-            case ConfigStore.FFTB_FADE_SLOW: return 1200L;
-            default: return 650L;
+            case ConfigStore.FFTB_FADE_FAST: return 500L;
+            case ConfigStore.FFTB_FADE_SLOW: return 2000L;
+            default: return 1000L;
         }
     }
 
     public static long fadeInDurationMs(int fadeMode) {
         switch (fadeMode) {
             case ConfigStore.FFTB_FADE_INSTANT: return 0L;
-            case ConfigStore.FFTB_FADE_FAST: return 200L;
-            case ConfigStore.FFTB_FADE_SLOW: return 700L;
+            case ConfigStore.FFTB_FADE_FAST: return 250L;
+            case ConfigStore.FFTB_FADE_SLOW: return 750L;
             default: return 450L;
         }
     }
@@ -136,7 +136,11 @@ public final class FftbEngine {
             }
             if (state == STATE_FADING_OUT || state == STATE_FADING_IN) {
                 state = STATE_OPEN;
+                lastFadeBl = safeResumeBl;
+                out.action = ACTION_FADE_STEP;
                 out.state = state;
+                out.fadeBacklight = safeResumeBl;
+                out.fadeCompScale = 1.0;
                 out.handoffToEngine = true;
                 return out;
             }
@@ -276,7 +280,7 @@ public final class FftbEngine {
                 fadeStartBl = safeCurBl;
                 fadeTargetBl = safeFloor;
                 long eff0 = effectiveFadeOutMs(fadeOutMs, fadeStartBl, safeFloor);
-                double p0 = (eff0 > 0L) ? clamp01(75.0 / (double) eff0) : 1.0;
+                double p0 = (eff0 > 0L) ? clamp01(25.0 / (double) eff0) : 1.0;
                 double s0 = Math.pow(1.0 - p0, 1.35);
                 int bl0 = interpPerceptual(safeFloor, fadeStartBl, s0);
                 bl0 = Math.max(safeFloor, Math.min(fadeStartBl, bl0));
@@ -321,9 +325,9 @@ public final class FftbEngine {
 
     private static long effectiveFadeOutMs(long fadeOutMs, int fadeStartBl, int safeFloor) {
         if (fadeStartBl <= safeFloor) {
-            return Math.min(fadeOutMs, 180L);
-        } else if (fadeStartBl <= safeFloor * 4) {
-            return Math.max(250L, Math.round(fadeOutMs * 0.55));
+            return Math.min(fadeOutMs, 250L);
+        } else if (fadeStartBl <= safeFloor * 3) {
+            return Math.max(300L, Math.round(fadeOutMs * 0.75));
         }
         return fadeOutMs;
     }

@@ -223,7 +223,7 @@ public final class WebControlServer {
             }
             if ("GET".equals(method) && "/api/auth".equals(path)) {
                 boolean authed = isSessionValid(sid);
-                sendJson(out, 200, "{\"authenticated\":" + authed + ",\"version\":\"1.4.4\"}", null);
+                sendJson(out, 200, "{\"authenticated\":" + authed + ",\"version\":\"1.5.0\"}", null);
                 return;
             }
             if ("POST".equals(method) && "/api/login".equals(path)) {
@@ -502,6 +502,33 @@ public final class WebControlServer {
             next.blockNativeDble = v;
             settingsChanged = true;
         }
+        if (json.containsKey("opticalScatterGuardEnabled")) {
+            Boolean v = asBool(json.get("opticalScatterGuardEnabled"));
+            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid opticalScatterGuardEnabled\"}", null); return; }
+            next.opticalScatterGuardEnabled = v;
+            settingsChanged = true;
+        }
+        if (json.containsKey("irisMode")) {
+            Integer v = asInt(json.get("irisMode"));
+            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid irisMode\"}", null); return; }
+            next.applyIrisPreset(v);
+            settingsChanged = true;
+        }
+        if (json.containsKey("nativeContrastRatio")) {
+            Integer v = asInt(json.get("nativeContrastRatio"));
+            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid nativeContrastRatio\"}", null); return; }
+            next.nativeContrastRatio = ConfigStore.clamp(v, ConfigStore.NATIVE_CR_MIN, ConfigStore.NATIVE_CR_MAX);
+            next.ansiContrastRatio = ConfigStore.clamp(next.ansiContrastRatio, ConfigStore.ANSI_CR_MIN,
+                    Math.min(ConfigStore.ANSI_CR_MAX, next.nativeContrastRatio - 100));
+            settingsChanged = true;
+        }
+        if (json.containsKey("ansiContrastRatio")) {
+            Integer v = asInt(json.get("ansiContrastRatio"));
+            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid ansiContrastRatio\"}", null); return; }
+            next.ansiContrastRatio = ConfigStore.clamp(v, ConfigStore.ANSI_CR_MIN,
+                    Math.min(ConfigStore.ANSI_CR_MAX, next.nativeContrastRatio - 100));
+            settingsChanged = true;
+        }
 
         if (settingsChanged) {
             backend.updateSettings(next);
@@ -656,6 +683,7 @@ public final class WebControlServer {
         sb.append(",\"ceil\":").append(t.ceilingLaser);
         sb.append(",\"laser\":").append(t.appliedLaser);
         sb.append(",\"optRatio\":").append(String.format(Locale.US, "%.3f", t.targetOpticalRatio));
+        sb.append(",\"scatterNits\":").append(String.format(Locale.US, "%.4f", t.intraSceneScatterNits));
         sb.append(",\"hwRgb\":");
         appendIntArray(sb, t.hwCurrentRgb, 3);
         sb.append(",\"lutComp\":").append(t.lutCompActive);
@@ -715,7 +743,7 @@ public final class WebControlServer {
         if (s == null) s = new ConfigStore.Settings();
         if (t == null) t = new DynamicEngineService.TelemetrySnapshot();
         StringBuilder sb = new StringBuilder(3000);
-        sb.append("{\"version\":\"1.4.4\",\"bypass\":").append(bypassActive).append(",\"settings\":{");
+        sb.append("{\"version\":\"1.5.0\",\"bypass\":").append(bypassActive).append(",\"settings\":{");
         sb.append("\"enabled\":").append(s.enabled);
         sb.append(",\"bypass\":").append(bypassActive);
         sb.append(",\"sdrDimmingFloor\":").append(s.sdrDimmingFloor);
@@ -745,6 +773,10 @@ public final class WebControlServer {
         sb.append(",\"subtitleMaskPct\":").append(s.subtitleMaskPct);
         sb.append(",\"hudEnabled\":").append(s.hudEnabled);
         sb.append(",\"blockNativeDble\":").append(s.blockNativeDble);
+        sb.append(",\"opticalScatterGuardEnabled\":").append(s.opticalScatterGuardEnabled);
+        sb.append(",\"irisMode\":").append(s.irisMode);
+        sb.append(",\"nativeContrastRatio\":").append(s.nativeContrastRatio);
+        sb.append(",\"ansiContrastRatio\":").append(s.ansiContrastRatio);
         sb.append(",\"webUiEnabled\":").append(s.webUiEnabled);
         sb.append(",\"webUiPort\":").append(s.webUiPort);
         sb.append("},\"telemetry\":{");
@@ -960,7 +992,7 @@ public final class WebControlServer {
             + "<body>\n"
             + "<div class=\"wrap\">\n"
             + "  <div class=\"hdr\">\n"
-            + "    <div><div class=\"title\">XGIMI Titan Noir Dynamic Engine</div><div class=\"sub\">Live Histogram, EOTF/Gamma &amp; HDR10/SDR Remote &bull; v1.4.4</div></div>\n"
+            + "    <div><div class=\"title\">XGIMI Titan Noir Dynamic Engine</div><div class=\"sub\">Live Histogram, EOTF/Gamma &amp; HDR10/SDR Remote &bull; v1.5.0</div></div>\n"
             + "    <button id=\"btnLogout\" class=\"hidden\" style=\"flex:0 0 auto;padding:7px 12px;font-size:12px;\">Lock</button>\n"
             + "  </div>\n"
             + "  <div id=\"loginView\" class=\"card\">\n"
@@ -1104,6 +1136,38 @@ public final class WebControlServer {
             + "      <div class=\"sld-row\"><span class=\"sub\" style=\"min-width:44px;color:#F87171;\">Red</span><input id=\"sldR\" type=\"range\" min=\"-10\" max=\"10\" step=\"2\" value=\"0\"><span id=\"lblR\" class=\"sld-val\" style=\"color:#F87171;\">0%</span></div>\n"
             + "      <div class=\"sld-row\"><span class=\"sub\" style=\"min-width:44px;color:#4ADE80;\">Green</span><input id=\"sldG\" type=\"range\" min=\"-10\" max=\"10\" step=\"2\" value=\"0\"><span id=\"lblG\" class=\"sld-val\" style=\"color:#4ADE80;\">0%</span></div>\n"
             + "      <div class=\"sld-row\"><span class=\"sub\" style=\"min-width:44px;color:#60A5FA;\">Blue</span><input id=\"sldB\" type=\"range\" min=\"-10\" max=\"10\" step=\"2\" value=\"0\"><span id=\"lblB\" class=\"sld-val\" style=\"color:#60A5FA;\">0%</span></div>\n"
+            + "      <div class=\"label\" style=\"margin-top:10px;\">Optional ANSI Optical Scatter Guard &amp; Iris Profile</div>\n"
+            + "      <div class=\"row\" style=\"margin-bottom:6px;\">\n"
+            + "        <button id=\"btnScatterGuard\" data-k=\"opticalScatterGuardEnabled\">ANSI Scatter Guard: OFF</button>\n"
+            + "      </div>\n"
+            + "      <div id=\"scatterOpts\" class=\"hidden\">\n"
+            + "        <div class=\"sub\" style=\"margin-bottom:6px;\">Stops dimming once black leakage drops below intra-frame ANSI glare; Dynamic Iris coordinates floor (&ge;4.5%) &amp; gain (&le;4.5x).</div>\n"
+            + "        <div class=\"row\" style=\"margin-bottom:6px;\">\n"
+            + "          <button data-set=\"irisMode\" data-val=\"0\">f/2.0</button>\n"
+            + "          <button data-set=\"irisMode\" data-val=\"1\">f/3.0</button>\n"
+            + "          <button data-set=\"irisMode\" data-val=\"2\">f/4.0</button>\n"
+            + "          <button data-set=\"irisMode\" data-val=\"3\">f/5.5</button>\n"
+            + "          <button data-set=\"irisMode\" data-val=\"4\">f/7.0</button>\n"
+            + "          <button data-set=\"irisMode\" data-val=\"5\">Dynamic Iris</button>\n"
+            + "        </div>\n"
+            + "        <div class=\"label\">Native On/Off Contrast (:1)</div>\n"
+            + "        <div class=\"row\" style=\"margin-bottom:6px;\">\n"
+            + "          <button data-set=\"nativeContrastRatio\" data-val=\"2200\">2200</button>\n"
+            + "          <button data-set=\"nativeContrastRatio\" data-val=\"3000\">3000</button>\n"
+            + "          <button data-set=\"nativeContrastRatio\" data-val=\"4000\">4000</button>\n"
+            + "          <button data-set=\"nativeContrastRatio\" data-val=\"5000\">5000</button>\n"
+            + "          <button data-set=\"nativeContrastRatio\" data-val=\"6000\">6000</button>\n"
+            + "          <button data-set=\"nativeContrastRatio\" data-val=\"8000\">8000</button>\n"
+            + "        </div>\n"
+            + "        <div class=\"label\">ANSI Contrast (:1)</div>\n"
+            + "        <div class=\"row\">\n"
+            + "          <button data-set=\"ansiContrastRatio\" data-val=\"500\">500</button>\n"
+            + "          <button data-set=\"ansiContrastRatio\" data-val=\"650\">650</button>\n"
+            + "          <button data-set=\"ansiContrastRatio\" data-val=\"750\">750</button>\n"
+            + "          <button data-set=\"ansiContrastRatio\" data-val=\"900\">900</button>\n"
+            + "          <button data-set=\"ansiContrastRatio\" data-val=\"1100\">1100</button>\n"
+            + "        </div>\n"
+            + "      </div>\n"
             + "    </div>\n"
             + "    <div class=\"card\">\n"
             + "      <div class=\"label\">Fade-To-Black (FFTB) &amp; Subtitle Mask</div>\n"
@@ -1117,12 +1181,12 @@ public final class WebControlServer {
             + "        <button data-set=\"fftbSensitivity\" data-val=\"2\">VideoBlack</button>\n"
             + "        <button data-set=\"fftbSensitivity\" data-val=\"3\">Aggressive</button>\n"
             + "      </div>\n"
-            + "      <div class=\"label\" style=\"margin-top:8px;\">FFTB Fade Speed</div>\n"
+            + "      <div class=\"label\" style=\"margin-top:8px;\">FFTB Fade-to-Black Time</div>\n"
             + "      <div class=\"row\">\n"
-            + "        <button data-set=\"fftbFadeMode\" data-val=\"0\">Instant</button>\n"
-            + "        <button data-set=\"fftbFadeMode\" data-val=\"1\">Fast</button>\n"
-            + "        <button data-set=\"fftbFadeMode\" data-val=\"2\">Cinema</button>\n"
-            + "        <button data-set=\"fftbFadeMode\" data-val=\"3\">Slow</button>\n"
+            + "        <button data-set=\"fftbFadeMode\" data-val=\"0\">Instant (0s)</button>\n"
+            + "        <button data-set=\"fftbFadeMode\" data-val=\"1\">Fast (0.5s)</button>\n"
+            + "        <button data-set=\"fftbFadeMode\" data-val=\"2\">Cinema (1.0s)</button>\n"
+            + "        <button data-set=\"fftbFadeMode\" data-val=\"3\">Slow (2.0s)</button>\n"
             + "      </div>\n"
             + "      <div class=\"label\" style=\"margin-top:8px;\">Subtitle Mask</div>\n"
             + "      <div class=\"row\">\n"
@@ -1185,6 +1249,8 @@ public final class WebControlServer {
             + "  $('btnBypass').textContent='A/B Bypass: '+(bypass?'BYPASSED':'OFF (ACTIVE)');$('btnBypass').className=bypass?'warn':'';\n"
             + "  $('btnHud').textContent='TV HUD: '+(s.hudEnabled?'ON':'OFF');$('btnHud').className=s.hudEnabled?'on':'';\n"
             + "  $('btnBlockDble').textContent='Block DBLE: '+(s.blockNativeDble?'ON':'OFF');$('btnBlockDble').className=s.blockNativeDble?'on':'';\n"
+            + "  $('btnScatterGuard').textContent='ANSI Scatter Guard: '+(s.opticalScatterGuardEnabled?'ON':'OFF');$('btnScatterGuard').className=s.opticalScatterGuardEnabled?'on':'';\n"
+            + "  $('scatterOpts').classList.toggle('hidden',!s.opticalScatterGuardEnabled);\n"
             + "  const lutOn=!!s[pKey('LutCompensationEnabled')];\n"
             + "  $('btnLut').textContent=pfx+' LUT Comp: '+(lutOn?'ON':'OFF');$('btnLut').className=lutOn?'on':'';\n"
             + "  $('btnFftb').textContent='FFTB: '+(s.fftbEnabled?'ON':'OFF');$('btnFftb').className=s.fftbEnabled?'on':'';\n"
@@ -1455,7 +1521,7 @@ public final class WebControlServer {
             + "};\n"
             + "$('pinInput').addEventListener('keydown',e=>{if(e.key==='Enter')$('btnLogin').click();});\n"
             + "$('btnLogout').onclick=async()=>{await fetch('/api/logout',{method:'POST',credentials:'same-origin'});showAuth(false);};\n"
-            + "['btnMaster','btnBypass','btnHud','btnBlockDble','btnFftb'].forEach(id=>{\n"
+            + "['btnMaster','btnBypass','btnHud','btnBlockDble','btnScatterGuard','btnFftb'].forEach(id=>{\n"
             + "  $(id).onclick=()=>{if(!cfgState)return;const k=$(id).getAttribute('data-k');const o={};o[k]=(k==='bypass')?!cfgState.bypass:!cfgState.settings[k];patch(o);};\n"
             + "});\n"
             + "document.querySelectorAll('button[data-pset]').forEach(b=>{\n"

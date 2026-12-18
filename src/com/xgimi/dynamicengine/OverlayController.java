@@ -66,6 +66,8 @@ public final class OverlayController {
     private Button pBtnShadow;
     private Button pBtnLowEndLift;
     private Button pBtnLaserCurve;
+    private Button pBtnScatterGuard;
+    private Button pBtnIrisMode;
     private Button pBtnTrimRed;
     private Button pBtnTrimGreen;
     private Button pBtnTrimBlue;
@@ -172,6 +174,18 @@ public final class OverlayController {
         mainHandler.post(() -> {
             if (panelVisible) hidePanelInternal();
             else showPanelInternal();
+        });
+    }
+
+    /** Detaches any overlay windows bound to a dead AccessibilityService context. */
+    public void onAccessibilityUnbound() {
+        mainHandler.post(() -> {
+            if (hudRoot != null && activeHudWm != null && activeHudWm != wm) {
+                hideHudInternal();
+            }
+            if (panelRoot != null && activePanelWm != null && activePanelWm != wm) {
+                hidePanelInternal();
+            }
         });
     }
 
@@ -419,6 +433,20 @@ public final class OverlayController {
                 callback.onConfigChanged();
                 refreshPanelLabels();
             });
+            pBtnScatterGuard = makePanelBtn(uiCtx, v -> {
+                ConfigStore.Settings cfg = config.load();
+                cfg.opticalScatterGuardEnabled = !cfg.opticalScatterGuardEnabled;
+                config.save(cfg);
+                callback.onConfigChanged();
+                refreshPanelLabels();
+            });
+            pBtnIrisMode = makePanelBtn(uiCtx, v -> {
+                ConfigStore.Settings cfg = config.load();
+                cfg.applyIrisPreset((cfg.irisMode + 1) % ConfigStore.IRIS_COUNT);
+                config.save(cfg);
+                callback.onConfigChanged();
+                refreshPanelLabels();
+            });
             pBtnTrimRed = makePanelBtn(uiCtx, v -> {
                 ConfigStore.Settings cfg = config.load();
                 int[] stops = { -10, -8, -6, -4, -2, 0, 2, 4, 6, 8, 10 };
@@ -476,7 +504,7 @@ public final class OverlayController {
             Button[] btns = {
                     pBtnEngine, pBtnBypass, pBtnProfile,
                     pBtnFloor, pBtnStrength, pBtnLutComp, pBtnSdrCurve, pBtnKnee, pBtnShadow, pBtnLowEndLift,
-                    pBtnLaserCurve, pBtnTrimRed, pBtnTrimGreen, pBtnTrimBlue,
+                    pBtnLaserCurve, pBtnScatterGuard, pBtnIrisMode, pBtnTrimRed, pBtnTrimGreen, pBtnTrimBlue,
                     pBtnFftb, pBtnFftbFade, pBtnHud, pBtnBlockDble, pBtnClose
             };
             for (Button b : btns) {
@@ -572,6 +600,11 @@ public final class OverlayController {
         pBtnLowEndLift.setText(tag + " Low-End LUT Lift: "
                 + ConfigStore.lowEndLutLabel(cfg.lowEndLutLiftPct(panelTargetHdr)));
         pBtnLaserCurve.setText("Global Laser Curve: " + ConfigStore.laserCurveLabel(cfg.laserCurveMode));
+        pBtnScatterGuard.setText("ANSI Scatter Guard: " + (cfg.opticalScatterGuardEnabled ? "ON" : "OFF"));
+        pBtnScatterGuard.setTextColor(Color.parseColor(cfg.opticalScatterGuardEnabled ? "#4ADE80" : "#F1F5F9"));
+        pBtnIrisMode.setText(String.format(Locale.US, "Iris Profile: %s (%d:%d)",
+                ConfigStore.irisModeLabel(cfg.irisMode), cfg.nativeContrastRatio, cfg.ansiContrastRatio));
+        pBtnIrisMode.setVisibility(cfg.opticalScatterGuardEnabled ? View.VISIBLE : View.GONE);
         pBtnTrimRed.setText(String.format(Locale.US, "Low-Laser Red Trim: %+d%%", cfg.lowLaserRedTrimPct));
         pBtnTrimGreen.setText(String.format(Locale.US, "Low-Laser Green Trim: %+d%%", cfg.lowLaserGreenTrimPct));
         pBtnTrimBlue.setText(String.format(Locale.US, "Low-Laser Blue Trim: %+d%%", cfg.lowLaserBlueTrimPct));
