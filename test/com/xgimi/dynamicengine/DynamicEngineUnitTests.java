@@ -1,0 +1,728 @@
+package com.xgimi.dynamicengine;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+
+/**
+ * Pure-JVM unit tests for DynamicLutSolver, JointLaserGammaEngine, and FftbEngine.
+ * Covers mathematical invariants (black/white pins, monotonicity, L*G=1 invariance,
+ * C1 shoulder continuity), anti-pump/cut-confirmation, HDR10/SDR behavior, and FFTB safety.
+ */
+public final class DynamicEngineUnitTests {
+
+    private static int passed = 0;
+    private static int failed = 0;
+
+    public static void main(String[] args) {
+        testLutIdentity();
+        testLutEndpointsAndMonotonicity();
+        testLutLuminanceInvarianceAndShoulder();
+        testLutShadowExpansion();
+        testLutBlendWithIdentity();
+        testLutDiodeCurvesAndPqNits();
+        testLutLowEndLiftSlider();
+        testLutSdrDynamicGammaMode();
+
+        testEngineBrightScene();
+        testEngineDarkAndBimodalScenes();
+        testEngineShotCutConfirmationVsFlash();
+        testEngineHysteresisAntiPump();
+        testEngineHdrDarkScene();
+        testEngineChromaFogAntiPumpJndStaticHold();
+        testEngineSeparateSdrAndHdrProfiles();
+
+        testFftbFadeAndZeroDebounceWake();
+        testFftbStaleFailsafe();
+
+        testWebControlServerAuthAndApi();
+
+        System.out.printf(Locale.US, "\nSUMMARY: %d passed, %d failed\n", passed, failed);
+        if (failed > 0) System.exit(1);
+    }
+
+    private static void check(String name, boolean cond) {
+        if (cond) {
+            passed++;
+        } else {
+            failed++;
+            System.out.println("FAIL: " + name);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // DynamicLutSolver tests
+    // ------------------------------------------------------------------
+
+    private static void testLutIdentity() {
+        DynamicLutSolver.Result r1 = DynamicLutSolver.solve(1.0, true, 6.0, 0.75, ConfigStore.SHADOW_OFF, false);
+        check("identity L=1.0 flag", r1.isIdentity);
+        check("identity L=1.0 endpoints", r1.lut[0] == 0 && r1.lut[255] == 4095);
+        for (int i = 0; i < 256; i++) {
+            int expected = (int) Math.round(4095.0 * i / 255.0);
+            if (Math.abs(r1.lut[i] - expected) > 1) {
+                check("identity L=1.0 exact step " + i, false);
+                return;
+            }
+        }
+        check("identity L=1.0 exact linear", true);
+
+        DynamicLutSolver.Result rOff = DynamicLutSolver.solve(0.20, false, 6.0, 0.75, ConfigStore.SHADOW_HIGH, true);
+        check("compDisabled returns identity", rOff.isIdentity && rOff.lut[128] == r1.lut[128]);
+    }
+
+    private static void testLutEndpointsAndMonotonicity() {
+        double[] levels = { 0.005, 0.025, 0.10, 0.25, 0.50, 0.85, 1.0 };
+        double[] knees = { 0.65, 0.75, 0.85 };
+        int[] shadows = { ConfigStore.SHADOW_OFF, ConfigStore.SHADOW_LOW, ConfigStore.SHADOW_MED, ConfigStore.SHADOW_HIGH };
+        boolean[] hdrFlags = { false, true };
+
+        boolean allEndpointsOk = true;
+        boolean allMonotonicOk = true;
+        for (double L : levels) {
+            for (double knee : knees) {
+                for (int sh : shadows) {
+                    for (boolean hdr : hdrFlags) {
+                        DynamicLutSolver.Result res = DynamicLutSolver.solve(L, true, 6.0, knee, sh, hdr);
+                        if (res.lut[0] != 0 || res.lut[255] != 4095) {
+                            allEndpointsOk = false;
+                        }
+                        for (int i = 1; i < 256; i++) {
+                            if (res.lut[i] < res.lut[i - 1]) {
+                                allMonotonicOk = false;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        check("lut[0]==0 && lut[255]==4095 across all regimes", allEndpointsOk);
+        check("monotonic non-decreasing across all regimes", allMonotonicOk);
+    }
+
+    private static void testLutLuminanceInvarianceAndShoulder() {
+        // L = 0.25 -> G = 4.0 (below maxGain 6.0), knee = 0.75, no shadow boost
+        double L = 0.25;
+        DynamicLutSolver.Result res = DynamicLutSolver.solve(L, true, 6.0, 0.75, ConfigStore.SHADOW_OFF, false);
+        check("L=0.25 linearGain == 4.0", Math.abs(res.linearGain - 4.0) < 1e-6);
+
+        // At i=64 (x = 64/255 = 0.251): s = 4^(1/2.2) = 1.877 -> u = 0.471 <= 0.75 (linear compensation!)
+        double x64 = 64.0 / 255.0;
+        double out64 = res.lut[64] / 4095.0;
+        double targetLum = Math.pow(x64, 2.2);
+        double actualLum = L * Math.pow(out64, 2.2);
+        check("luminance invariance below knee (i=64)", Math.abs(actualLum - targetLum) < 0.002);
+
+        // Above knee (i=180..255): smoothly graded up to 4095 without premature 4095 plateau
+        check("shoulder graded above knee (no early clip at i=210)", res.lut[210] < 4095 && res.lut[210] > res.lut[180]);
+        check("shoulder positive slope near white (lut[254] < 4095 or lut[240] < 4095)", res.lut[240] < 4095);
+    }
+
+    private static void testLutShadowExpansion() {
+        double L = 0.30;
+        DynamicLutSolver.Result base = DynamicLutSolver.solve(L, true, 6.0, 0.75, ConfigStore.SHADOW_OFF, false);
+        DynamicLutSolver.Result med = DynamicLutSolver.solve(L, true, 6.0, 0.75, ConfigStore.SHADOW_MED, false);
+        check("shadow boost pins lut[0]==0", med.lut[0] == 0);
+        check("shadow boost raises toe (i=16)", med.lut[16] > base.lut[16]);
+
+        DynamicLutSolver.Result hdrMed = DynamicLutSolver.solve(L, true, 6.0, 0.75, ConfigStore.SHADOW_MED, true);
+        check("HDR shadow boost stays tight at lut[0]==0", hdrMed.lut[0] == 0);
+        check("HDR shadow boost gentler at code 2 than SDR", hdrMed.lut[2] <= med.lut[2]);
+    }
+
+    private static void testLutBlendWithIdentity() {
+        DynamicLutSolver.Result res = DynamicLutSolver.solve(0.20, true, 6.0, 0.75, ConfigStore.SHADOW_OFF, false);
+        char[] mid = DynamicLutSolver.blendWithIdentity(res.lut, 0.5);
+        char[] id = DynamicLutSolver.buildIdentityLut();
+        check("blend(0.5) stays between identity and active", mid[64] > id[64] && mid[64] < res.lut[64]);
+        check("blend(0.0) returns identity", DynamicLutSolver.blendWithIdentity(res.lut, 0.0)[64] == id[64]);
+    }
+
+    private static void testLutDiodeCurvesAndPqNits() {
+        check("PQ 0.0 == 0 nits", VssLumaCapture.pqCodeToNits(0.0) < 1e-6);
+        double n100 = VssLumaCapture.pqCodeToNits(0.508);
+        double n1000 = VssLumaCapture.pqCodeToNits(0.752);
+        double n10k = VssLumaCapture.pqCodeToNits(1.0);
+        check("PQ 0.508 ~= 100 nits", Math.abs(n100 - 100.0) < 5.0);
+        check("PQ 0.752 ~= 1000 nits", Math.abs(n1000 - 1000.0) < 35.0);
+        check("PQ 1.0 == 10000 nits", Math.abs(n10k - 10000.0) < 1.0);
+
+        int[] curves = {
+                ConfigStore.LASER_CURVE_LINEAR,
+                ConfigStore.LASER_CURVE_SOFT_DIODE,
+                ConfigStore.LASER_CURVE_DEEP_DIODE
+        };
+        for (int c : curves) {
+            boolean mono = true;
+            double prev = -1.0;
+            for (int l = 25; l <= 1000; l += 25) {
+                double opt = DynamicLutSolver.laserToOptical(l, 1000, c);
+                if (opt <= prev) mono = false;
+                prev = opt;
+                int rt = DynamicLutSolver.opticalToLaser(opt, 1000, 3, c);
+                if (Math.abs(rt - l) > 1) mono = false;
+            }
+            check("laserToOptical & opticalToLaser monotonic round-trip curve=" + c, mono);
+        }
+    }
+
+    private static void testLutLowEndLiftSlider() {
+        double[] optLevels = { 1.0, 0.25 };
+        int[] lifts = { -20, -10, 0, 10, 20 };
+        for (double L : optLevels) {
+            DynamicLutSolver.Result base = DynamicLutSolver.solve(
+                    L, true, 6.0, 0.75, ConfigStore.SHADOW_OFF, false, 0);
+            DynamicLutSolver.Result up = DynamicLutSolver.solve(
+                    L, true, 6.0, 0.75, ConfigStore.SHADOW_OFF, false, 20);
+            DynamicLutSolver.Result dn = DynamicLutSolver.solve(
+                    L, true, 6.0, 0.75, ConfigStore.SHADOW_OFF, false, -20);
+            check("lowEnd +20 visible at L=" + L + " (lut[13] lifted, lut[0]==0, lut[255]==4095)",
+                    !up.isIdentity && up.lut[0] == 0 && up.lut[255] == 4095 && up.lut[13] > base.lut[13] + 25);
+            check("lowEnd -20 visible at L=" + L + " (lut[13] lowered, lut[0]==0, lut[255]==4095)",
+                    !dn.isIdentity && dn.lut[0] == 0 && dn.lut[255] == 4095 && dn.lut[13] < base.lut[13] - 25);
+            check("lowEnd preserves midtones (lut[128] within +-2) at L=" + L,
+                    Math.abs(up.lut[128] - base.lut[128]) <= 2 && Math.abs(dn.lut[128] - base.lut[128]) <= 2);
+
+            for (int lift : lifts) {
+                DynamicLutSolver.Result r = DynamicLutSolver.solve(
+                        L, true, 6.0, 0.75, ConfigStore.SHADOW_LOW, true, lift);
+                boolean mono = (r.lut[0] == 0 && r.lut[255] == 4095);
+                for (int i = 1; i < 256; i++) {
+                    if (r.lut[i] < r.lut[i - 1]) mono = false;
+                }
+                check("lowEnd=" + lift + " L=" + L + " strictly monotonic", mono);
+            }
+        }
+        DynamicLutSolver.Result midSol = DynamicLutSolver.solve(0.5, true, 6.0, 0.75, ConfigStore.SHADOW_OFF, false, 12);
+        int[] curve65 = DynamicLutSolver.sampleLutCurve65(midSol.lut);
+        check("sampleLutCurve65 len=65 endpoints", curve65.length == 65 && curve65[0] == 0 && curve65[64] == 4095);
+        int[] low16 = DynamicLutSolver.sampleLutLow16(midSol.lut);
+        boolean lowExact = (low16.length == 16);
+        for (int i = 0; i < 16 && lowExact; i++) {
+            if (low16[i] != midSol.lut[i]) lowExact = false;
+        }
+        check("sampleLutLow16 len=16 exact match", lowExact);
+    }
+
+    private static void testLutSdrDynamicGammaMode() {
+        DynamicLutSolver.Result res = DynamicLutSolver.solve(
+                0.25, true, 6.0, 0.75, ConfigStore.SHADOW_OFF, false, 0, ConfigStore.SDR_LUT_DYNAMIC_GAMMA);
+        check("SDR Dynamic Gamma has no knee (effectiveKnee == 1.0 && codeScale == 1.0)",
+                !res.isIdentity && Math.abs(res.effectiveKnee - 1.0) < 1e-6 && Math.abs(res.codeScale - 1.0) < 1e-6);
+        check("SDR Dynamic Gamma endpoints 0..4095", res.lut[0] == 0 && res.lut[255] == 4095);
+        boolean mono = true;
+        for (int i = 1; i < 256; i++) {
+            if (res.lut[i] < res.lut[i - 1]) mono = false;
+        }
+        check("SDR Dynamic Gamma monotonic", mono);
+        // Smooth power-law: effective gamma at 25% IRE and 75% IRE should match within 0.03
+        double x25 = 64.0 / 255.0;
+        double x75 = 192.0 / 255.0;
+        double g25 = Math.log(Math.pow(res.lut[64] / 4095.0, 2.2)) / Math.log(x25);
+        double g75 = Math.log(Math.pow(res.lut[192] / 4095.0, 2.2)) / Math.log(x75);
+        check("SDR Dynamic Gamma constant power-law across mid-to-high range (<2.2, uniform exponent)",
+                g25 > 1.40 && g25 < 2.15 && Math.abs(g25 - g75) < 0.03);
+
+        // Low-end slider works on top of Dynamic Gamma while preserving midtones
+        DynamicLutSolver.Result up = DynamicLutSolver.solve(
+                0.25, true, 6.0, 0.75, ConfigStore.SHADOW_OFF, false, 16, ConfigStore.SDR_LUT_DYNAMIC_GAMMA);
+        DynamicLutSolver.Result dn = DynamicLutSolver.solve(
+                0.25, true, 6.0, 0.75, ConfigStore.SHADOW_OFF, false, -16, ConfigStore.SDR_LUT_DYNAMIC_GAMMA);
+        check("SDR Dynamic Gamma lowEnd +16/-16 shifts lut[13] & keeps lut[128] within +-2",
+                up.lut[13] > res.lut[13] + 20 && dn.lut[13] < res.lut[13] - 20
+                        && Math.abs(up.lut[128] - res.lut[128]) <= 2
+                        && Math.abs(dn.lut[128] - res.lut[128]) <= 2);
+    }
+
+    // ------------------------------------------------------------------
+    // JointLaserGammaEngine tests
+    // ------------------------------------------------------------------
+
+    private static FrameMetrics makeMetrics(double apl, double p90, double p95, double p995, double darkFrac, boolean cut) {
+        FrameMetrics m = new FrameMetrics();
+        m.valid = true;
+        m.pixelExact = true;
+        m.linearAplPct = apl;
+        m.p10LumaPct = Math.min(p90, 2.0);
+        m.p90LumaPct = p90;
+        m.p95LumaPct = p95;
+        m.p99LumaPct = p995;
+        m.p995LumaPct = p995;
+        m.darkFraction = darkFrac;
+        m.bimodalScore = Math.max(0.0, Math.min(1.0, (p995 - m.p10LumaPct) / 100.0)) * darkFrac;
+        m.shotCutDetected = cut;
+        m.maxRgb = (int) Math.round(p995 * 2.55);
+        return m;
+    }
+
+    private static ConfigStore.Settings defaultCfg() {
+        ConfigStore.Settings s = new ConfigStore.Settings();
+        s.enabled = true;
+        s.sdrDimmingFloor = 25;
+        s.sdrDimmingStrength = ConfigStore.STRENGTH_CINEMA;
+        s.sdrLutCompensationEnabled = true;
+        s.sdrHighlightKneePct = 75;
+        s.sdrShadowExpansion = ConfigStore.SHADOW_LOW;
+        s.sdrMaxLinearGain = 6.0f;
+        s.hdrDimmingFloor = 25;
+        s.hdrDimmingStrength = ConfigStore.STRENGTH_CINEMA;
+        s.hdrLutCompensationEnabled = true;
+        s.hdrHighlightKneePct = 75;
+        s.hdrShadowExpansion = ConfigStore.SHADOW_LOW;
+        s.hdrMaxLinearGain = 6.0f;
+        s.fftbEnabled = true;
+        return s;
+    }
+
+    private static void testEngineBrightScene() {
+        JointLaserGammaEngine eng = new JointLaserGammaEngine();
+        ConfigStore.Settings cfg = defaultCfg();
+        FrameMetrics bright = makeMetrics(32.0, 72.0, 84.0, 96.0, 0.05, false);
+        JointLaserGammaEngine.StepResult res = eng.step(bright, 1000L, false, 1000, cfg);
+        check("bright scene stays at ceiling 1000", res.targetLaser == 1000);
+        check("bright scene LUT is identity", res.lutResult.isIdentity);
+    }
+
+    private static void testEngineDarkAndBimodalScenes() {
+        JointLaserGammaEngine eng = new JointLaserGammaEngine();
+        ConfigStore.Settings cfg = defaultCfg();
+        FrameMetrics dark = makeMetrics(0.8, 14.0, 20.0, 30.0, 0.92, false);
+        JointLaserGammaEngine.StepResult rDark = eng.step(dark, 1000L, false, 1000, cfg);
+        check("dark scene dims deeply (<250/1000)", rDark.targetLaser < 250 && rDark.targetLaser >= cfg.sdrDimmingFloor);
+        check("dark scene LUT compensates (>2.5x)", rDark.lutResult.linearGain > 2.5);
+
+        JointLaserGammaEngine engBi = new JointLaserGammaEngine();
+        FrameMetrics bimodal = makeMetrics(1.2, 8.0, 14.0, 86.0, 0.90, false);
+        JointLaserGammaEngine.StepResult rBi = engBi.step(bimodal, 1000L, false, 1000, cfg);
+        check("bimodal starfield dims substantially (<450/1000)", rBi.targetLaser < 450);
+        check("bimodal starfield applies compensating LUT", !rBi.lutResult.isIdentity && rBi.lutResult.lut[255] == 4095);
+    }
+
+    private static void testEngineShotCutConfirmationVsFlash() {
+        JointLaserGammaEngine eng = new JointLaserGammaEngine();
+        ConfigStore.Settings cfg = defaultCfg();
+        FrameMetrics dark = makeMetrics(0.8, 14.0, 20.0, 30.0, 0.92, false);
+        JointLaserGammaEngine.StepResult r0 = eng.step(dark, 1000L, false, 1000, cfg);
+        int baseLaser = r0.targetLaser;
+
+        // 1-frame flash -> returns to dark on next frame -> must NOT trigger fastCutActive
+        FrameMetrics flash = makeMetrics(35.0, 80.0, 90.0, 98.0, 0.05, true);
+        JointLaserGammaEngine.StepResult rFlash = eng.step(flash, 1066L, false, 1000, cfg);
+        check("1-frame flash does not latch fastCutActive on flash tick", !rFlash.fastCutActive);
+        JointLaserGammaEngine.StepResult rBack = eng.step(dark, 1132L, false, 1000, cfg);
+        check("after 1-frame flash, fastCutActive stays false", !rBack.fastCutActive);
+        check("1-frame flash produces minimal laser drift", rBack.targetLaser - baseLaser < 250);
+
+        // True cut: frame 1 changes and frame 2 stays bright -> fastCutActive triggers & releases JND cap!
+        JointLaserGammaEngine.StepResult rCut1 = eng.step(flash, 1200L, false, 1000, cfg);
+        FrameMetrics brightHold = makeMetrics(35.0, 80.0, 90.0, 98.0, 0.05, false);
+        JointLaserGammaEngine.StepResult rCut2 = eng.step(brightHold, 1266L, false, 1000, cfg);
+        JointLaserGammaEngine.StepResult rCut3 = eng.step(brightHold, 1332L, false, 1000, cfg);
+        check("2-frame confirmed cut activates fastCutActive", !rCut1.fastCutActive && rCut2.fastCutActive);
+        check("confirmed bright cut ramps upward substantially",
+                rCut2.targetLaser > baseLaser + 140 && rCut3.targetLaser > baseLaser + 280);
+    }
+
+    private static void testEngineHysteresisAntiPump() {
+        JointLaserGammaEngine eng = new JointLaserGammaEngine();
+        ConfigStore.Settings cfg = defaultCfg();
+        FrameMetrics m1 = makeMetrics(3.5, 28.0, 36.0, 48.0, 0.60, false);
+        int l0 = eng.step(m1, 1000L, false, 1000, cfg).targetLaser;
+
+        // Tiny ±0.4% flicker -> held rock-steady inside 2.5% deadband
+        FrameMetrics mTiny = makeMetrics(3.6, 28.4, 36.3, 48.2, 0.60, false);
+        int l1 = eng.step(mTiny, 1066L, false, 1000, cfg).targetLaser;
+        check("steady-shot hysteresis deadband holds laser rock solid", l1 == l0);
+    }
+
+    private static void testEngineHdrDarkScene() {
+        JointLaserGammaEngine eng = new JointLaserGammaEngine();
+        ConfigStore.Settings cfg = defaultCfg();
+        FrameMetrics hdrDark = makeMetrics(0.9, 15.0, 22.0, 40.0, 0.88, false);
+        JointLaserGammaEngine.StepResult res = eng.step(hdrDark, 1000L, true, 650, cfg);
+        check("HDR10 dark scene respects custom ceiling 650 and dims deeply", res.targetLaser < 220 && res.targetLaser >= 25);
+        check("HDR10 dark scene drives compensating LUT gain > 2.5x", res.lutResult.linearGain > 2.5);
+    }
+
+    private static void testEngineChromaFogAntiPumpJndStaticHold() {
+        // 1. Chroma Peak-RGB headroom protection keeps saturated neon higher than neutral same-luma
+        ConfigStore.Settings cfg = defaultCfg();
+        FrameMetrics neutral = makeMetrics(1.2, 10.0, 14.0, 22.0, 0.85, false);
+        neutral.p95PeakRgbPct = 14.0;
+        neutral.p995PeakRgbPct = 22.0;
+        FrameMetrics neon = neutral.copy();
+        neon.p95PeakRgbPct = 68.0;
+        neon.p995PeakRgbPct = 92.0;
+        JointLaserGammaEngine eNeut = new JointLaserGammaEngine();
+        JointLaserGammaEngine eNeon = new JointLaserGammaEngine();
+        int lNeut = eNeut.step(neutral, 1000L, false, 1000, cfg).targetLaser;
+        int lNeon = eNeon.step(neon, 1000L, false, 1000, cfg).targetLaser;
+        check("peak-RGB chroma protection raises laser on saturated neon", lNeon > lNeut);
+
+        // 2. Shadow-density fog guard lifts floor gently on dense foggy shadows
+        FrameMetrics fog = makeMetrics(0.4, 8.0, 12.0, 18.0, 0.96, false);
+        fog.nearBlackDetailFrac = 0.70;
+        fog.bimodalScore = 0.08;
+        FrameMetrics clear = fog.copy();
+        clear.nearBlackDetailFrac = 0.05;
+        int lFog = new JointLaserGammaEngine().step(fog, 1000L, false, 1000, cfg).targetLaser;
+        int lClear = new JointLaserGammaEngine().step(clear, 1000L, false, 1000, cfg).targetLaser;
+        check("shadow-density fog guard lifts foggy floor above clean dark floor", lFog > lClear);
+
+        // 3. Variance-adaptive anti-pump activates on oscillating firelight & resets on confirmed cut
+        JointLaserGammaEngine apEng = new JointLaserGammaEngine();
+        long ts = 1000L;
+        JointLaserGammaEngine.StepResult apRes = null;
+        for (int i = 0; i < 16; i++) {
+            FrameMetrics flick = (i % 2 == 0)
+                    ? makeMetrics(1.0, 14.0, 22.0, 35.0, 0.85, false)
+                    : makeMetrics(12.0, 48.0, 62.0, 80.0, 0.25, false);
+            apRes = apEng.step(flick, ts, false, 1000, cfg);
+            ts += 66L;
+        }
+        check("oscillating firelight engages varianceAntiPumpFactor > 0.3",
+                apRes != null && apRes.varianceAntiPumpFactor > 0.3);
+        FrameMetrics cutBright = makeMetrics(40.0, 85.0, 92.0, 98.0, 0.02, true);
+        apEng.step(cutBright, ts, false, 1000, cfg);
+        cutBright.shotCutDetected = false;
+        JointLaserGammaEngine.StepResult postCut = apEng.step(cutBright, ts + 66L, false, 1000, cfg);
+        check("confirmed cut resets anti-pump ring cleanly",
+                postCut.fastCutActive && postCut.varianceAntiPumpFactor == 0.0);
+
+        // 4. Weber JND steady-shot rate limiter caps single-tick bright jump without a cut
+        JointLaserGammaEngine jndEng = new JointLaserGammaEngine();
+        FrameMetrics steadyDark = makeMetrics(1.0, 12.0, 18.0, 25.0, 0.90, false);
+        int j0 = jndEng.step(steadyDark, 1000L, false, 1000, cfg).targetLaser;
+        FrameMetrics noCutJump = makeMetrics(35.0, 80.0, 90.0, 98.0, 0.05, false);
+        int j1 = jndEng.step(noCutJump, 1066L, false, 1000, cfg).targetLaser;
+        // Upward cap 0.45/s * 0.066s = +3% log gain max in 1 steady tick without cut
+        check("Weber JND steady slew limits 1-tick jump (< +8% optical) without cut",
+                j1 <= (int) Math.ceil(j0 * 1.12) + 4);
+
+        // 5. Static UI hold after >2000ms of sceneDiffPct <= 0.02 freezes dimming while live LUT slider works
+        JointLaserGammaEngine holdEng = new JointLaserGammaEngine();
+        FrameMetrics menu = makeMetrics(4.0, 26.0, 35.0, 50.0, 0.60, false);
+        menu.sceneDiffPct = 0.01;
+        JointLaserGammaEngine.StepResult h0 = holdEng.step(menu, 1000L, false, 1000, cfg);
+        holdEng.step(menu, 2200L, false, 1000, cfg);
+        JointLaserGammaEngine.StepResult h2 = holdEng.step(menu, 3100L, false, 1000, cfg);
+        check("Static UI Hold engages after 2000ms still screen", h2.staticUiHold);
+        menu.linearAplPct = 20.0;
+        menu.p90LumaPct = 65.0;
+        JointLaserGammaEngine.StepResult hFrozen = holdEng.step(menu, 3200L, false, 1000, cfg);
+        check("Static UI Hold freezes laser during still UI", hFrozen.staticUiHold && hFrozen.targetLaser == h0.targetLaser);
+    }
+
+    private static void testEngineSeparateSdrAndHdrProfiles() {
+        ConfigStore.Settings cfg = defaultCfg();
+        // Configure diverging SDR vs HDR10 profiles
+        cfg.sdrDimmingFloor = 200;
+        cfg.sdrDimmingStrength = ConfigStore.STRENGTH_SUBTLE;
+        cfg.sdrMaxLinearGain = 4.0f;
+        cfg.sdrLutCompensationEnabled = true;
+        cfg.sdrLowEndLutLiftPct = 16;
+
+        cfg.hdrDimmingFloor = 15;
+        cfg.hdrDimmingStrength = ConfigStore.STRENGTH_DEEP;
+        cfg.hdrMaxLinearGain = 8.0f;
+        cfg.hdrLutCompensationEnabled = false;
+        cfg.hdrLowEndLutLiftPct = -16;
+
+        FrameMetrics dark = makeMetrics(0.6, 10.0, 16.0, 28.0, 0.92, false);
+        JointLaserGammaEngine.StepResult rSdr = new JointLaserGammaEngine().step(dark, 1000L, false, 1000, cfg);
+        JointLaserGammaEngine.StepResult rHdr = new JointLaserGammaEngine().step(dark, 1000L, true, 1000, cfg);
+
+        check("SDR profile uses sdrDimmingFloor=200 while HDR dims below 200",
+                rSdr.targetLaser >= 200 && rHdr.targetLaser < 180 && rHdr.targetLaser >= 15);
+        check("SDR profile enables LUT compensation while HDR profile disables LUT comp cleanly",
+                !rSdr.lutResult.isIdentity && rHdr.lutResult.isIdentity);
+
+        // Now turn HDR LUT comp back ON and verify HDR lowEndLutLiftPct (-16) differs from SDR (+16)
+        cfg.hdrLutCompensationEnabled = true;
+        JointLaserGammaEngine.StepResult rHdrLut = new JointLaserGammaEngine().step(dark, 1000L, true, 1000, cfg);
+        check("HDR low-end lift (-16) differs from SDR (+16) independently",
+                rSdr.lutResult.lut[13] != rHdrLut.lutResult.lut[13] && !rHdrLut.lutResult.isIdentity);
+    }
+
+    // ------------------------------------------------------------------
+    // FftbEngine tests
+    // ------------------------------------------------------------------
+
+    private static void testFftbFadeAndZeroDebounceWake() {
+        FftbEngine fftb = new FftbEngine();
+        FrameMetrics blank = new FrameMetrics();
+        blank.valid = true;
+        blank.pixelExact = true;
+        blank.maxRgb = 2;
+        blank.pixelsAboveThreshold = 0;
+
+        // Frame 1 with requiredEntryFrames=1 kicks in immediately and reduces laser on tick 1
+        FftbEngine.Step s1 = fftb.evaluateWithFade(blank, 1000L, ConfigStore.FFTB_VIDEO_BLACK, 1,
+                ConfigStore.FFTB_FADE_FAST, 150, 3, 150);
+        check("FFTB enters FADING_OUT on 1st black frame with immediate drop",
+                s1.state == FftbEngine.STATE_FADING_OUT && s1.action == FftbEngine.ACTION_FADE_STEP && s1.fadeBacklight < 150);
+
+        // Instant abort if 2nd frame has content/subtitle
+        FrameMetrics wake = new FrameMetrics();
+        wake.valid = true;
+        wake.pixelExact = true;
+        wake.maxRgb = 45;
+        wake.pixelsAboveThreshold = 300;
+        wake.fastVetoTriggered = true;
+        FftbEngine.Step abortStep = fftb.evaluateWithFade(wake, 1066L, ConfigStore.FFTB_VIDEO_BLACK, 1,
+                ConfigStore.FFTB_FADE_FAST, s1.fadeBacklight, 3, 150);
+        check("FFTB aborts FADING_OUT immediately on content", abortStep.state == FftbEngine.STATE_FADING_IN);
+
+        // Instant mode cuts laser on frame 1
+        FftbEngine fftbInst = new FftbEngine();
+        FftbEngine.Step sInst = fftbInst.evaluateWithFade(blank, 1000L, ConfigStore.FFTB_VIDEO_BLACK, 1,
+                ConfigStore.FFTB_FADE_INSTANT, 150, 3, 150);
+        check("FFTB Instant mode closes laser on 1st black frame",
+                fftbInst.isLaserBlanked() && sInst.action == FftbEngine.ACTION_CLOSE_LASER);
+
+        // Full fade-out to BLANKED + zero-debounce wake at hwMin=3
+        FftbEngine fftbFull = new FftbEngine();
+        long t = 1000L;
+        FftbEngine.Step s = null;
+        for (int i = 0; i < 12 && !fftbFull.isLaserBlanked(); i++) {
+            s = fftbFull.evaluateWithFade(blank, t, ConfigStore.FFTB_VIDEO_BLACK, 1,
+                    ConfigStore.FFTB_FADE_FAST, 150, 3, 150);
+            t += 66L;
+        }
+        check("FFTB completes fade-out to BLANKED", fftbFull.isLaserBlanked() && s.action == FftbEngine.ACTION_CLOSE_LASER);
+
+        FftbEngine.Step w = fftbFull.evaluateWithFade(wake, t, ConfigStore.FFTB_VIDEO_BLACK, 1,
+                ConfigStore.FFTB_FADE_FAST, 3, 3, 150);
+        check("FFTB wakes on 1st non-blank frame at hwMin=3",
+                w.action == FftbEngine.ACTION_OPEN_LASER && w.fadeBacklight == 3);
+    }
+
+    private static void testFftbStaleFailsafe() {
+        FftbEngine fftb = new FftbEngine();
+        FrameMetrics blank = new FrameMetrics();
+        blank.valid = true;
+        blank.pixelExact = true;
+        blank.maxRgb = 0;
+        blank.timestampMs = 1000L;
+
+        fftb.evaluateWithFade(blank, 1000L, ConfigStore.FFTB_VIDEO_BLACK, 1,
+                ConfigStore.FFTB_FADE_INSTANT, 50, 3, 50);
+        check("FFTB instant blanked", fftb.isLaserBlanked());
+        int fail = fftb.checkStaleFailsafe(2600L);
+        check("FFTB stale frame >1.5s forces laser OPEN", fail == FftbEngine.ACTION_OPEN_LASER && !fftb.isLaserBlanked());
+    }
+
+    private static final class HttpResp {
+        int code;
+        String body;
+        String setCookie;
+        String xContentType;
+        String xFrame;
+        String cacheControl;
+    }
+
+    private static HttpResp httpCall(String baseUrl, String method, String path, String body, String cookie) throws Exception {
+        HttpURLConnection conn = (HttpURLConnection) new URL(baseUrl + path).openConnection();
+        conn.setRequestMethod(method);
+        conn.setConnectTimeout(3000);
+        conn.setReadTimeout(3000);
+        if (cookie != null && !cookie.isEmpty()) {
+            conn.setRequestProperty("Cookie", cookie);
+        }
+        if (body != null) {
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json");
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(bytes);
+            }
+        }
+        HttpResp r = new HttpResp();
+        r.code = conn.getResponseCode();
+        r.xContentType = conn.getHeaderField("X-Content-Type-Options");
+        r.xFrame = conn.getHeaderField("X-Frame-Options");
+        r.cacheControl = conn.getHeaderField("Cache-Control");
+        List<String> cookies = conn.getHeaderFields().get("Set-Cookie");
+        if (cookies != null && !cookies.isEmpty()) {
+            r.setCookie = cookies.get(0);
+        }
+        InputStream is = (r.code >= 400) ? conn.getErrorStream() : conn.getInputStream();
+        if (is != null) {
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = is.read(buf)) >= 0) baos.write(buf, 0, n);
+            r.body = new String(baos.toByteArray(), StandardCharsets.UTF_8);
+            is.close();
+        } else {
+            r.body = "";
+        }
+        conn.disconnect();
+        return r;
+    }
+
+    private static void testWebControlServerAuthAndApi() {
+        try {
+            final AtomicReference<ConfigStore.Settings> storeRef = new AtomicReference<>(new ConfigStore.Settings());
+            storeRef.get().webUiPin = "482915";
+            final DynamicEngineService.TelemetrySnapshot snap = new DynamicEngineService.TelemetrySnapshot();
+            snap.serviceRunning = true;
+            snap.isHdr = true;
+            snap.hdrType = 2;
+            snap.ceilingLaser = 1000;
+            snap.appliedLaser = 310;
+            snap.linearGain = 2.40f;
+            snap.vssBackend = "MON_OUT";
+            snap.lumaHist64[2] = 420;
+            snap.peakRgbHist64[10] = 180;
+            Arrays.fill(snap.lutCurve65, 2048);
+            snap.lutCurve65[0] = 0;
+            snap.lutCurve65[64] = 4095;
+            final AtomicBoolean bypassRef = new AtomicBoolean(false);
+
+            WebControlServer server = new WebControlServer(0, new WebControlServer.Backend() {
+                @Override
+                public ConfigStore.Settings getSettings() {
+                    return storeRef.get();
+                }
+
+                @Override
+                public void updateSettings(ConfigStore.Settings next) {
+                    storeRef.set(next.copy());
+                }
+
+                @Override
+                public DynamicEngineService.TelemetrySnapshot getTelemetry() {
+                    return snap;
+                }
+
+                @Override
+                public boolean isBypassActive() {
+                    return bypassRef.get();
+                }
+
+                @Override
+                public void setBypassActive(boolean bypass) {
+                    bypassRef.set(bypass);
+                    snap.bypassActive = bypass;
+                }
+            });
+            server.start();
+            try {
+                String baseUrl = "http://127.0.0.1:" + server.getPort();
+
+                HttpResp html = httpCall(baseUrl, "GET", "/", null, null);
+                check("Web UI GET / returns 200 HTML with security headers & eotfCanvas",
+                        html.code == 200
+                                && html.body.contains("XGIMI Dynamic Engine")
+                                && html.body.contains("eotfCanvas")
+                                && "nosniff".equals(html.xContentType)
+                                && "DENY".equals(html.xFrame)
+                                && "no-store".equals(html.cacheControl));
+
+                HttpResp unauth = httpCall(baseUrl, "GET", "/api/status", null, null);
+                check("Web UI unauth /api/status returns 401", unauth.code == 401);
+
+                HttpResp authPre = httpCall(baseUrl, "GET", "/api/auth", null, null);
+                check("Web UI /api/auth unauthenticated=false v1.4.2",
+                        authPre.code == 200
+                                && authPre.body.contains("\"authenticated\":false")
+                                && authPre.body.contains("\"version\":\"1.4.2\""));
+
+                HttpResp loginOk = httpCall(baseUrl, "POST", "/api/login", "{\"pin\":\"482915\"}", null);
+                check("Web UI valid PIN login returns 200 + HttpOnly SameSite cookie",
+                        loginOk.code == 200
+                                && loginOk.setCookie != null
+                                && loginOk.setCookie.contains("XGIMI_SID=")
+                                && loginOk.setCookie.contains("HttpOnly")
+                                && loginOk.setCookie.contains("SameSite=Strict"));
+                String cookiePair = loginOk.setCookie.split(";")[0].trim();
+
+                HttpResp statusOk = httpCall(baseUrl, "GET", "/api/status", null, cookiePair);
+                check("Web UI authenticated /api/status returns telemetry & split settings",
+                        statusOk.code == 200
+                                && statusOk.body.contains("\"laser\":310")
+                                && statusOk.body.contains("\"sdrDimmingFloor\":25")
+                                && statusOk.body.contains("\"hdrDimmingFloor\":25"));
+
+                HttpResp teleOk = httpCall(baseUrl, "GET", "/api/telemetry", null, cookiePair);
+                check("Web UI /api/telemetry returns histograms, lutLow16, baseCurve & EOTF params",
+                        teleOk.code == 200
+                                && teleOk.body.contains("\"lumaHist\":[0,0,420")
+                                && teleOk.body.contains("\"peakHist\":")
+                                && teleOk.body.contains("\"lutCurve\":[0,2048")
+                                && teleOk.body.contains("\"lutLow16\":")
+                                && teleOk.body.contains("\"baseCurve\":")
+                                && teleOk.body.contains("\"baseLow16\":")
+                                && teleOk.body.contains("\"codeScale\":")
+                                && teleOk.body.contains("\"sdrLutMode\":")
+                                && teleOk.body.contains("\"knee\":75")
+                                && teleOk.body.contains("\"peakNits\":170"));
+
+                HttpResp cfgPatch = httpCall(baseUrl, "POST", "/api/config",
+                        "{\"enabled\":true,\"sdrDimmingFloor\":45,\"sdrDimmingStrength\":0,\"sdrHighlightKneePct\":65,"
+                                + "\"sdrLowEndLutLiftPct\":12,\"sdrLutMode\":1,\"hdrDimmingFloor\":15,\"hdrDimmingStrength\":2,"
+                                + "\"hdrHighlightKneePct\":85,\"hdrLowEndLutLiftPct\":-8,"
+                                + "\"laserCurveMode\":2,\"measuredPeakNits\":220,"
+                                + "\"lowLaserRedTrimPct\":-4,\"bypass\":true}",
+                        cookiePair);
+                check("Web UI POST /api/config updates separate SDR/HDR10 profiles & sdrLutMode cleanly",
+                        cfgPatch.code == 200
+                                && storeRef.get().enabled
+                                && storeRef.get().sdrDimmingFloor == 45
+                                && storeRef.get().sdrDimmingStrength == 0
+                                && storeRef.get().sdrHighlightKneePct == 65
+                                && storeRef.get().sdrLowEndLutLiftPct == 12
+                                && storeRef.get().sdrLutMode == ConfigStore.SDR_LUT_DYNAMIC_GAMMA
+                                && Math.abs(storeRef.get().sdrMaxLinearGain - 4.0f) < 0.01f
+                                && storeRef.get().hdrDimmingFloor == 15
+                                && storeRef.get().hdrDimmingStrength == 2
+                                && storeRef.get().hdrHighlightKneePct == 85
+                                && storeRef.get().hdrLowEndLutLiftPct == -8
+                                && Math.abs(storeRef.get().hdrMaxLinearGain - 8.0f) < 0.01f
+                                && storeRef.get().laserCurveMode == 2
+                                && storeRef.get().measuredPeakNits == 220
+                                && storeRef.get().lowLaserRedTrimPct == -4
+                                && bypassRef.get());
+
+                // PIN rotation invalidates active sessions immediately
+                storeRef.get().webUiPin = "990011";
+                server.invalidateAllSessions();
+                HttpResp postInvalidate = httpCall(baseUrl, "GET", "/api/status", null, cookiePair);
+                check("Web UI PIN rotation invalidates existing cookie (401)", postInvalidate.code == 401);
+
+                // Fresh login + logout invalidates cookie
+                HttpResp login2 = httpCall(baseUrl, "POST", "/api/login", "{\"pin\":\"990011\"}", null);
+                String cookie2 = login2.setCookie.split(";")[0].trim();
+                HttpResp logout = httpCall(baseUrl, "POST", "/api/logout", "{}", cookie2);
+                HttpResp afterLogout = httpCall(baseUrl, "GET", "/api/status", null, cookie2);
+                check("Web UI logout clears session (401 afterwards)",
+                        logout.code == 200 && afterLogout.code == 401);
+
+                // 5-strike rate limiting locks out IP (401 x4 -> 429 on 5th & subsequent valid PIN)
+                for (int i = 0; i < 4; i++) {
+                    HttpResp bad = httpCall(baseUrl, "POST", "/api/login", "{\"pin\":\"000000\"}", null);
+                    check("Web UI bad PIN attempt " + (i + 1) + " returns 401", bad.code == 401);
+                }
+                HttpResp fifthBad = httpCall(baseUrl, "POST", "/api/login", "{\"pin\":\"000000\"}", null);
+                HttpResp blockedValid = httpCall(baseUrl, "POST", "/api/login", "{\"pin\":\"990011\"}", null);
+                check("Web UI 5th bad PIN triggers 429 lockout blocking even valid PIN",
+                        fifthBad.code == 429 && blockedValid.code == 429);
+            } finally {
+                server.stop();
+            }
+        } catch (Exception e) {
+            failed++;
+            System.out.println("FAIL: WebControlServer exception: " + e);
+            e.printStackTrace(System.out);
+        }
+    }
+}
