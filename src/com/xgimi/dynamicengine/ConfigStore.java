@@ -137,6 +137,9 @@ public final class ConfigStore {
     private static final String KEY_WEB_UI_PIN = "web_ui_pin";
     private static final String KEY_LASER_CURVE_MODE = "laser_curve_mode";
     private static final String KEY_TRANSITION_SPEED = "transition_speed";
+    private static final String KEY_BRIGHTEN_SPEED = "brighten_speed";
+    private static final String KEY_DIM_SPEED = "dim_speed";
+    private static final String KEY_PRESETS = "presets_json";
     private static final String KEY_MEASURED_PEAK_NITS = "measured_peak_nits";
     private static final String KEY_RGB_TRIM_MODE = "rgb_trim_mode";
     private static final String KEY_LOW_LASER_RED_TRIM = "low_laser_red_trim_pct";
@@ -191,7 +194,8 @@ public final class ConfigStore {
         public int webUiPort = DEFAULT_WEB_UI_PORT;
         public String webUiPin = "";
         public int laserCurveMode = LASER_CURVE_SOFT_DIODE;
-        public int transitionSpeed = TRANSITION_MEDIUM;
+        public int brightenSpeed = TRANSITION_MEDIUM;
+        public int dimSpeed = TRANSITION_MEDIUM;
         public int rgbTrimMode = TRIM_MODE_SHADOW_BIAS;
         public int lowLaserRedTrimPct = 0;       // -10..+10
         public int lowLaserGreenTrimPct = 0;     // -10..+10
@@ -260,7 +264,8 @@ public final class ConfigStore {
             s.webUiPort = webUiPort;
             s.webUiPin = webUiPin;
             s.laserCurveMode = laserCurveMode;
-            s.transitionSpeed = transitionSpeed;
+            s.brightenSpeed = brightenSpeed;
+            s.dimSpeed = dimSpeed;
             s.rgbTrimMode = rgbTrimMode;
             s.lowLaserRedTrimPct = lowLaserRedTrimPct;
             s.lowLaserGreenTrimPct = lowLaserGreenTrimPct;
@@ -335,8 +340,10 @@ public final class ConfigStore {
         s.webUiPort = clamp(prefs.getInt(KEY_WEB_UI_PORT, DEFAULT_WEB_UI_PORT), 1024, 65535);
         s.laserCurveMode = clamp(prefs.getInt(KEY_LASER_CURVE_MODE, LASER_CURVE_SOFT_DIODE),
                 LASER_CURVE_LINEAR, LASER_CURVE_DEEP_DIODE);
-        s.transitionSpeed = clamp(prefs.getInt(KEY_TRANSITION_SPEED, TRANSITION_MEDIUM),
-                TRANSITION_LOW, TRANSITION_HIGH);
+        // Before 1.6.0 one speed covered both directions
+        int legSpeed = prefs.getInt(KEY_TRANSITION_SPEED, TRANSITION_MEDIUM);
+        s.brightenSpeed = clamp(prefs.getInt(KEY_BRIGHTEN_SPEED, legSpeed), TRANSITION_LOW, TRANSITION_HIGH);
+        s.dimSpeed = clamp(prefs.getInt(KEY_DIM_SPEED, legSpeed), TRANSITION_LOW, TRANSITION_HIGH);
         s.rgbTrimMode = clamp(prefs.getInt(KEY_RGB_TRIM_MODE, TRIM_MODE_SHADOW_BIAS),
                 TRIM_MODE_UNIFORM, TRIM_MODE_SHADOW_BIAS);
         s.lowLaserRedTrimPct = clamp(prefs.getInt(KEY_LOW_LASER_RED_TRIM, 0),
@@ -397,8 +404,8 @@ public final class ConfigStore {
                 .putString(KEY_WEB_UI_PIN, pin)
                 .putInt(KEY_LASER_CURVE_MODE, clamp(s.laserCurveMode,
                         LASER_CURVE_LINEAR, LASER_CURVE_DEEP_DIODE))
-                .putInt(KEY_TRANSITION_SPEED, clamp(s.transitionSpeed,
-                        TRANSITION_LOW, TRANSITION_HIGH))
+                .putInt(KEY_BRIGHTEN_SPEED, clamp(s.brightenSpeed, TRANSITION_LOW, TRANSITION_HIGH))
+                .putInt(KEY_DIM_SPEED, clamp(s.dimSpeed, TRANSITION_LOW, TRANSITION_HIGH))
                 .putInt(KEY_RGB_TRIM_MODE, clamp(s.rgbTrimMode, TRIM_MODE_UNIFORM, TRIM_MODE_SHADOW_BIAS))
                 .putInt(KEY_LOW_LASER_RED_TRIM, clamp(s.lowLaserRedTrimPct, RGB_TRIM_MIN, RGB_TRIM_MAX))
                 .putInt(KEY_LOW_LASER_GREEN_TRIM, clamp(s.lowLaserGreenTrimPct, RGB_TRIM_MIN, RGB_TRIM_MAX))
@@ -410,6 +417,41 @@ public final class ConfigStore {
                 .putInt(KEY_ANSI_CONTRAST_RATIO, clamp(s.ansiContrastRatio, ANSI_CR_MIN,
                         Math.min(ANSI_CR_MAX, clamp(s.nativeContrastRatio, NATIVE_CR_MIN, NATIVE_CR_MAX) - 100)))
                 .apply();
+    }
+
+    public synchronized PresetBook loadPresets() {
+        String json = prefs.getString(KEY_PRESETS, null);
+        if (json != null) {
+            try {
+                return PresetBook.parse(json);
+            } catch (IllegalArgumentException e) {
+                android.util.Log.w("XgimiDynConfig", "Stored presets unreadable: " + e.getMessage());
+            }
+        }
+        PresetBook book = PresetBook.starter(load());
+        savePresets(book);
+        return book;
+    }
+
+    public synchronized void savePresets(PresetBook book) {
+        prefs.edit().putString(KEY_PRESETS, book.toJson()).apply();
+    }
+
+    /** Applies and saves the next preset. Returns the new settings, or null if there are no presets. */
+    public synchronized Settings applyNextPreset() {
+        Settings cur = load();
+        PresetBook book = loadPresets();
+        String name = book.nextName(cur);
+        if (name == null) return null;
+        Settings next = book.apply(name, cur);
+        savePresets(book);
+        save(next);
+        return next;
+    }
+
+    public synchronized String presetLabel(Settings s) {
+        String name = loadPresets().activeName(s);
+        return name != null ? name : "Custom";
     }
 
     public synchronized void markHardwareSessionActive(int ceilingLaser, int lumensMode, int sysLevel) {

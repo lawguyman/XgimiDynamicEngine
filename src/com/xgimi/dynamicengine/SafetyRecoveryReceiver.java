@@ -18,7 +18,9 @@ public final class SafetyRecoveryReceiver extends BroadcastReceiver {
         Log.i(TAG, "SafetyRecoveryReceiver: " + action);
 
         XgimiHardwareBridge bridge = new XgimiHardwareBridge();
-        if (bridge.connect() && bridge.getScreenOnOffState() == 0) {
+        bridge.connect();
+        // Only the display service is needed to reopen the laser; TV/LUT services may start later.
+        if (bridge.isDisplayReady() && bridge.getScreenOnOffState() == 0) {
             bridge.setLaserOutputEnabled(true);
         }
         bridge.disconnect();

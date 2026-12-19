@@ -43,7 +43,9 @@ public final class MainActivity extends Activity {
     private Button btnSdrKnee;
     private Button btnSdrLowEndLift;
     private Button btnLaserCurve;
-    private Button btnTransitionSpeed;
+    private Button btnPreset;
+    private Button btnBrightenSpeed;
+    private Button btnDimSpeed;
     private Button btnScatterGuard;
     private Button btnIrisMode;
     private Button btnTrimMode;
@@ -131,7 +133,7 @@ public final class MainActivity extends Activity {
         LinearLayout titleBox = new LinearLayout(this);
         titleBox.setOrientation(LinearLayout.VERTICAL);
         TextView tvTitle = new TextView(this);
-        tvTitle.setText("XGIMI Dynamic Engine v1.5.2");
+        tvTitle.setText("XGIMI Dynamic Engine v1.6.0");
         tvTitle.setTextColor(Color.parseColor("#F1F5F9"));
         tvTitle.setTextSize(20f);
         tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
@@ -162,6 +164,16 @@ public final class MainActivity extends Activity {
         LinearLayout leftCol = new LinearLayout(this);
         leftCol.setOrientation(LinearLayout.VERTICAL);
         leftCol.setPadding(0, 0, dp(12), 0);
+
+        leftCol.addView(makeSectionTitle("PRESET (SAVE AND NAME PRESETS IN THE WEB REMOTE)"));
+        btnPreset = makeButton(v -> {
+            ConfigStore.Settings next = store.applyNextPreset();
+            if (next != null) {
+                settings = next;
+                commitConfig();
+            }
+        });
+        leftCol.addView(btnPreset, btnLp());
 
         // Section 1: Independent HDR10 Profile (ST.2084 PQ)
         tvHdrSection = makeSectionTitle("HDR10 PROFILE (PQ)");
@@ -246,8 +258,12 @@ public final class MainActivity extends Activity {
             settings.laserCurveMode = (settings.laserCurveMode + 1) % 3;
             commitConfig();
         });
-        btnTransitionSpeed = makeButton(v -> {
-            settings.transitionSpeed = (settings.transitionSpeed + 1) % 3;
+        btnBrightenSpeed = makeButton(v -> {
+            settings.brightenSpeed = (settings.brightenSpeed + 1) % 3;
+            commitConfig();
+        });
+        btnDimSpeed = makeButton(v -> {
+            settings.dimSpeed = (settings.dimSpeed + 1) % 3;
             commitConfig();
         });
         btnScatterGuard = makeButton(v -> {
@@ -284,7 +300,8 @@ public final class MainActivity extends Activity {
             commitConfig();
         });
         leftCol.addView(btnLaserCurve, btnLp());
-        leftCol.addView(btnTransitionSpeed, btnLp());
+        leftCol.addView(btnBrightenSpeed, btnLp());
+        leftCol.addView(btnDimSpeed, btnLp());
         leftCol.addView(btnScatterGuard, btnLp());
         leftCol.addView(btnIrisMode, btnLp());
         leftCol.addView(btnTrimMode, btnLp());
@@ -431,7 +448,9 @@ public final class MainActivity extends Activity {
         btnSdrLowEndLift.setText("SDR Low-End LUT Lift: " + ConfigStore.lowEndLutLabel(settings.sdrLowEndLutLiftPct));
 
         btnLaserCurve.setText("Global Laser Curve: " + ConfigStore.laserCurveLabel(settings.laserCurveMode));
-        btnTransitionSpeed.setText("Transition Speed: " + ConfigStore.transitionSpeedLabel(settings.transitionSpeed));
+        btnPreset.setText("Preset: " + store.presetLabel(settings) + "  (press for next)");
+        btnBrightenSpeed.setText("Brighten Speed: " + ConfigStore.transitionSpeedLabel(settings.brightenSpeed));
+        btnDimSpeed.setText("Dim Speed: " + ConfigStore.transitionSpeedLabel(settings.dimSpeed));
         btnScatterGuard.setText("ANSI Scatter Guard (Opt): " + (settings.opticalScatterGuardEnabled ? "ON" : "OFF"));
         btnScatterGuard.setTextColor(Color.parseColor(settings.opticalScatterGuardEnabled ? "#4ADE80" : "#F1F5F9"));
         btnIrisMode.setText(String.format(Locale.US, "Iris Profile: %s (%d:1 / %d:1)",

@@ -28,6 +28,12 @@ public final class JointLaserGammaEngine {
     // Static UI hold detector
     private static final double STATIC_DIFF_THRESH = 0.02;
     private static final long STATIC_HOLD_DELAY_MS = 2000L;
+    private static final double STATIC_SETTLED_REL = 0.08; // Only freeze once the laser is this close to target
+
+    // Subtitle-only gain cap easing (never steps the LUT in one frame)
+    private static final double SUBTITLE_MAX_GAIN = 3.0;
+    private static final double SUBTITLE_CAP_IN_MS = 400.0;
+    private static final double SUBTITLE_CAP_OUT_MS = 1500.0; // Longer than the gap between most lines
 
     private static final class SpeedProfile {
         final double steadyTauUp;
@@ -106,6 +112,8 @@ public final class JointLaserGammaEngine {
     private int demandRingPos = 0;
     private int demandRingCount = 0;
     private long staticHoldStartMs = -1L;
+    private boolean staticHoldLatched = false;
+    private double subtitleCapBlend = 0.0; // 0 = normal max gain, 1 = fully capped
 
     // 3-frame median demand pre-filter & direction-reversal damping
     private final double[] rawLRing = new double[3];
@@ -114,7 +122,25 @@ public final class JointLaserGammaEngine {
     private int lastMoveDir = 0;
     private long lastMoveMs = 0L;
 
-    public void reset() {
+    // Last ramp, so advance() can continue it between captured frames
+    private boolean rampActive = false;
+    private double rampTarget;
+    private double rampFloor;
+    private double rampAntiPump;
+    private double rampRawL;
+    private double rampDemandY;
+    private double rampScatterNits;
+    private boolean rampSubtitleOnly;
+    private boolean rampStaticHold;
+    private boolean rampDynIris;
+    private boolean rampHdr;
+    private int rampCeiling;
+    private int rampFloorLaser;
+    private ConfigStore.Settings rampCfg;
+
+    public synchronized void reset() {
+        rampActive = false;
+        rampCfg = null;
         smoothedL = -1.0;
         lastTickMs = 0L;
         pendingCut = false;
@@ -123,6 +149,8 @@ public final class JointLaserGammaEngine {
         demandRingPos = 0;
         demandRingCount = 0;
         staticHoldStartMs = -1L;
+        staticHoldLatched = false;
+        subtitleCapBlend = 0.0;
         rawLPos = 0;
         rawLCount = 0;
         lastMoveDir = 0;
@@ -137,7 +165,7 @@ public final class JointLaserGammaEngine {
         return Math.max(0.00015, 2.0 * ((1.0 / safeAnsi) - (1.0 / safeCr)));
     }
 
-    public StepResult step(
+    public synchronized StepResult step(
             FrameMetrics m,
             long nowMs,
             boolean isHdr,
@@ -156,6 +184,7 @@ public final class JointLaserGammaEngine {
             floorRatio = Math.max(floorRatio, 0.045);
         }
 
+        rampActive = false;
         if (m == null || !m.valid) {
             // Smoothly recover toward safe 1.0 ceiling + identity LUT when capture is unavailable
             // (e.g. DRM/HDCP stream or HDMI mode switch) so dark laser/high-gain LUT never gets stranded.
@@ -168,8 +197,12 @@ public final class JointLaserGammaEngine {
                 smoothedL = clamp(smoothedL + alpha * (1.0 - smoothedL), floorRatio, 1.0);
                 if (smoothedL > 0.995) smoothedL = 1.0;
             }
+            staticHoldStartMs = -1L;
+            staticHoldLatched = false;
+            advanceSubtitleCap(false, (lastTickMs > 0L && nowMs > lastTickMs)
+                    ? Math.min(250.0, (double) (nowMs - lastTickMs)) : 40.0);
             lastTickMs = nowMs;
-            return buildResult(1.0, smoothedL, 1.0, 0.0, false, 0.0, false, false, dynIris,
+            return buildResult(1.0, smoothedL, 1.0, 0.0, false, 0.0, subtitleCapBlend, false, dynIris,
                     safeCeiling, safeFloor, isHdr, cfg);
         }
 
@@ -256,34 +289,42 @@ public final class JointLaserGammaEngine {
             lastMoveMs = 0L;
             staticHoldStartMs = (nonBlackFrame && !m.shotCutDetected && m.sceneDiffPct <= STATIC_DIFF_THRESH) ? nowMs : -1L;
             pushDemand(yDemand);
+            staticHoldLatched = false;
+            subtitleCapBlend = subtitleOnlyBlack ? 1.0 : 0.0;
             return buildResult(lRaw, smoothedL, yDemand, bScatterNits, false, 0.0,
-                    subtitleOnlyBlack, false, dynIris, safeCeiling, safeFloor, isHdr, cfg);
+                    subtitleCapBlend, false, dynIris, safeCeiling, safeFloor, isHdr, cfg);
         }
 
-        double dtMs = (lastTickMs > 0L && nowMs > lastTickMs)
-                ? Math.min(250.0, (double) (nowMs - lastTickMs))
+        double dtMs = (lastTickMs > 0L)
+                ? Math.max(0.0, Math.min(250.0, (double) (nowMs - lastTickMs)))
                 : 40.0;
-        lastTickMs = nowMs;
+        lastTickMs = Math.max(lastTickMs, nowMs);
+        advanceSubtitleCap(subtitleOnlyBlack, dtMs);
 
         // 3. Static UI Hold (menus/pause freeze dimming so OSD stays stable while live LUT sliders still work;
         // pure-black / near-black frames never trigger hold so FFTB fade-outs and blackouts are uninterrupted)
         boolean staticHold = false;
         if (nonBlackFrame && !m.shotCutDetected && m.sceneDiffPct <= STATIC_DIFF_THRESH) {
             if (staticHoldStartMs < 0L) staticHoldStartMs = nowMs;
-            if ((nowMs - staticHoldStartMs) >= STATIC_HOLD_DELAY_MS) {
-                staticHold = true;
+            // Never freeze part-way through a ramp: a still image right after a cut must finish dimming first.
+            if (!staticHoldLatched && (nowMs - staticHoldStartMs) >= STATIC_HOLD_DELAY_MS
+                    && Math.abs(lRaw - smoothedL) <= STATIC_SETTLED_REL * Math.max(0.01, smoothedL)) {
+                staticHoldLatched = true;
             }
+            staticHold = staticHoldLatched;
         } else {
             staticHoldStartMs = -1L;
+            staticHoldLatched = false;
         }
 
         // 4. Transition Speed profile + 3-frame median demand pre-filter + 2-frame shot-cut confirmation
-        SpeedProfile sp = profileFor(cfg.transitionSpeed);
+        SpeedProfile spUp = profileFor(cfg.brightenSpeed);
+        SpeedProfile spDown = profileFor(cfg.dimSpeed);
         pushRawL(lRaw);
         double lFiltered = computeFilteredRawL(lRaw, m.shotCutDetected || pendingCut || (nowMs < cutModeUntilMs));
 
         double relDiffRaw = (lRaw - smoothedL) / Math.max(0.01, smoothedL);
-        int dirRaw = relDiffRaw > sp.cutMinStepRel ? 1 : (relDiffRaw < -sp.cutMinStepRel ? -1 : 0);
+        int dirRaw = relDiffRaw > spUp.cutMinStepRel ? 1 : (relDiffRaw < -spDown.cutMinStepRel ? -1 : 0);
 
         if (pendingCut) {
             if (dirRaw == pendingCutDir && dirRaw != 0) {
@@ -305,15 +346,9 @@ public final class JointLaserGammaEngine {
 
         pushDemand(yDemand);
         double antiPump = computeVarianceAntiPump();
-        boolean inCutWindow = (nowMs < cutModeUntilMs);
-        double cutBlend;
-        if (!inCutWindow) {
-            cutBlend = 0.0;
-        } else {
-            long remMs = cutModeUntilMs - nowMs;
-            cutBlend = (remMs >= CUT_EXIT_TAPER_MS) ? 1.0 : ((double) remMs / (double) CUT_EXIT_TAPER_MS);
-        }
-
+        double cutBlend = cutBlendAt(nowMs);
+        double lTargetEval = (cutBlend > 0.0 || pendingCut) ? lRaw : lFiltered;
+        SpeedProfile sp = (lTargetEval >= smoothedL) ? spUp : spDown;
         // Adaptive hysteresis deadband (kept active with smaller cutHyst even inside cut window)
         double baseHyst = sp.baseHyst;
         if (dynIris) baseHyst = Math.max(baseHyst, HYSTERESIS_DYN_IRIS);
@@ -321,7 +356,6 @@ public final class JointLaserGammaEngine {
         double steadyHyst = baseHyst + 0.020 * antiPump;
         double effectiveHyst = steadyHyst + cutBlend * (sp.cutHyst - steadyHyst);
 
-        double lTargetEval = (cutBlend > 0.0 || pendingCut) ? lRaw : lFiltered;
         double relDiff = (lTargetEval - smoothedL) / Math.max(0.01, smoothedL);
         double lEffectiveTarget = lTargetEval;
         if (!pendingCut && Math.abs(relDiff) < effectiveHyst
@@ -338,33 +372,81 @@ public final class JointLaserGammaEngine {
         }
 
         // 5. Perceptual log-domain temporal slew (ALWAYS bounded, smoothly tapered out of cut window)
-        double steadyTauDown = dynIris ? Math.max(sp.steadyTauDown, TAU_DOWN_DYN_IRIS_MS) : sp.steadyTauDown;
-        if (!staticHold && Math.abs(lEffectiveTarget - smoothedL) > 1e-4) {
-            double prevSmoothed = smoothedL;
-            boolean goingUp = lEffectiveTarget > smoothedL;
-            double tauUp = (sp.steadyTauUp + 440.0 * antiPump * (1.0 - cutBlend)) * (1.0 - cutBlend)
-                    + sp.cutTauUp * cutBlend;
-            double tauDown = (steadyTauDown + 1600.0 * antiPump * (1.0 - cutBlend)) * (1.0 - cutBlend)
-                    + sp.cutTauDown * cutBlend;
-            double tau = goingUp ? tauUp : tauDown;
-            double alpha = 1.0 - Math.exp(-dtMs / tau);
-            double logCur = Math.log(Math.max(0.003, smoothedL));
-            double logTgt = Math.log(Math.max(0.003, lEffectiveTarget));
-            double deltaLog = alpha * (logTgt - logCur);
-            double maxLogUp = sp.steadyCapUp + cutBlend * (sp.cutCapUp - sp.steadyCapUp);
-            double maxLogDown = sp.steadyCapDown + cutBlend * (sp.cutCapDown - sp.steadyCapDown);
-            double dtSec = dtMs / 1000.0;
-            deltaLog = clamp(deltaLog, -maxLogDown * dtSec, maxLogUp * dtSec);
-            smoothedL = Math.exp(logCur + deltaLog);
-            smoothedL = clamp(smoothedL, effectiveFloor, 1.0);
-            if (Math.abs((smoothedL - prevSmoothed) / Math.max(0.01, prevSmoothed)) > 0.002) {
-                lastMoveDir = (smoothedL > prevSmoothed) ? 1 : -1;
-                lastMoveMs = nowMs;
-            }
-        }
+        rampTarget = lEffectiveTarget;
+        rampFloor = effectiveFloor;
+        rampAntiPump = antiPump;
+        rampRawL = lRaw;
+        rampDemandY = yDemand;
+        rampScatterNits = bScatterNits;
+        rampSubtitleOnly = subtitleOnlyBlack;
+        rampStaticHold = staticHold;
+        rampDynIris = dynIris;
+        rampHdr = isHdr;
+        rampCeiling = safeCeiling;
+        rampFloorLaser = safeFloor;
+        rampCfg = cfg;
+        rampActive = true;
+        slew(nowMs, dtMs);
+        return rampResult(nowMs);
+    }
 
-        return buildResult(lRaw, smoothedL, yDemand, bScatterNits, inCutWindow, antiPump,
-                subtitleOnlyBlack, staticHold, dynIris, safeCeiling, safeFloor, isHdr, cfg);
+    /**
+     * Continues the current ramp between captured frames. Never confirms cuts or re-reads the scene.
+     * Returns null when nothing is left to do until the next captured frame.
+     */
+    public synchronized StepResult advance(long nowMs) {
+        // While a cut is unconfirmed, wait for the next real frame so a one-frame flash is still ignored
+        if (!rampActive || pendingCut || nowMs <= lastTickMs) return null;
+        boolean laserSettled = rampStaticHold || Math.abs(rampTarget - smoothedL) <= 1e-4;
+        boolean capSettled = subtitleCapBlend == (rampSubtitleOnly ? 1.0 : 0.0);
+        if (laserSettled && capSettled) return null;
+        double dtMs = Math.min(250.0, (double) (nowMs - lastTickMs));
+        lastTickMs = nowMs;
+        advanceSubtitleCap(rampSubtitleOnly, dtMs);
+        slew(nowMs, dtMs);
+        return rampResult(nowMs);
+    }
+
+    private double cutBlendAt(long nowMs) {
+        long remMs = cutModeUntilMs - nowMs;
+        if (remMs <= 0L) return 0.0;
+        return (remMs >= CUT_EXIT_TAPER_MS) ? 1.0 : ((double) remMs / (double) CUT_EXIT_TAPER_MS);
+    }
+
+    private void slew(long nowMs, double dtMs) {
+        if (rampStaticHold || Math.abs(rampTarget - smoothedL) <= 1e-4) return;
+        double cutBlend = cutBlendAt(nowMs);
+        double prevSmoothed = smoothedL;
+        boolean goingUp = rampTarget > smoothedL;
+        SpeedProfile sp = profileFor(goingUp ? rampCfg.brightenSpeed : rampCfg.dimSpeed);
+        double steadyTauDown = rampDynIris ? Math.max(sp.steadyTauDown, TAU_DOWN_DYN_IRIS_MS) : sp.steadyTauDown;
+        double tauUp = (sp.steadyTauUp + 440.0 * rampAntiPump * (1.0 - cutBlend)) * (1.0 - cutBlend)
+                + sp.cutTauUp * cutBlend;
+        double tauDown = (steadyTauDown + 1600.0 * rampAntiPump * (1.0 - cutBlend)) * (1.0 - cutBlend)
+                + sp.cutTauDown * cutBlend;
+        double tau = goingUp ? tauUp : tauDown;
+        double alpha = 1.0 - Math.exp(-dtMs / tau);
+        double logCur = Math.log(Math.max(0.003, smoothedL));
+        double logTgt = Math.log(Math.max(0.003, rampTarget));
+        double deltaLog = alpha * (logTgt - logCur);
+        double maxLogUp = sp.steadyCapUp + cutBlend * (sp.cutCapUp - sp.steadyCapUp);
+        double maxLogDown = sp.steadyCapDown + cutBlend * (sp.cutCapDown - sp.steadyCapDown);
+        double dtSec = dtMs / 1000.0;
+        deltaLog = clamp(deltaLog, -maxLogDown * dtSec, maxLogUp * dtSec);
+        smoothedL = clamp(Math.exp(logCur + deltaLog), rampFloor, 1.0);
+        if (Math.abs((smoothedL - prevSmoothed) / Math.max(0.01, prevSmoothed)) > 0.002) {
+            lastMoveDir = (smoothedL > prevSmoothed) ? 1 : -1;
+            lastMoveMs = nowMs;
+        }
+    }
+
+    private StepResult rampResult(long nowMs) {
+        return buildResult(rampRawL, smoothedL, rampDemandY, rampScatterNits, nowMs < cutModeUntilMs, rampAntiPump,
+                subtitleCapBlend, rampStaticHold, rampDynIris, rampCeiling, rampFloorLaser, rampHdr, rampCfg);
+    }
+    private void advanceSubtitleCap(boolean subtitleOnlyBlack, double dtMs) {
+        subtitleCapBlend = clamp01(subtitleCapBlend
+                + (subtitleOnlyBlack ? dtMs / SUBTITLE_CAP_IN_MS : -dtMs / SUBTITLE_CAP_OUT_MS));
     }
 
     private void pushRawL(double lRaw) {
@@ -433,7 +515,7 @@ public final class JointLaserGammaEngine {
             double bScatterNits,
             boolean fastCutActive,
             double varianceAntiPumpFactor,
-            boolean subtitleOnlyBlack,
+            double subtitleCapBlend,
             boolean staticUiHold,
             boolean dynIris,
             int ceilingLaser,
@@ -448,8 +530,8 @@ public final class JointLaserGammaEngine {
         if (dynIris) {
             maxGain = Math.min(maxGain, 4.5);
         }
-        if (subtitleOnlyBlack) {
-            maxGain = Math.min(maxGain, 3.0);
+        if (subtitleCapBlend > 0.0 && maxGain > SUBTITLE_MAX_GAIN) {
+            maxGain = maxGain * Math.pow(SUBTITLE_MAX_GAIN / maxGain, subtitleCapBlend);
         }
 
         DynamicLutSolver.Result lutRes = DynamicLutSolver.solve(

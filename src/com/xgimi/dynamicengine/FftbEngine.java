@@ -40,6 +40,8 @@ public final class FftbEngine {
     private int fadeStartBl = 3;
     private int fadeTargetBl = 3;
     private int lastFadeBl = -1;
+    private double lastFadeScale = 1.0;   // LUT compensation scale sent on the previous tick
+    private double fadeStartScale = 1.0;  // Scale the current fade started from, so fades never jump
 
     public static int blackThresholdFor(int sensitivity) {
         switch (sensitivity) {
@@ -107,9 +109,56 @@ public final class FftbEngine {
         fadeStartBl = 3;
         fadeTargetBl = 3;
         lastFadeBl = -1;
+        lastFadeScale = 1.0;
+        fadeStartScale = 1.0;
     }
 
     public Step evaluateWithFade(
+            FrameMetrics m,
+            long nowMs,
+            int sensitivity,
+            int requiredEntryFrames,
+            int fadeMode,
+            int currentBl,
+            int hwMin,
+            int resumeBl
+    ) {
+        Step out = evaluateInternal(m, nowMs, sensitivity, requiredEntryFrames, fadeMode,
+                currentBl, hwMin, resumeBl);
+        if (state == STATE_OPEN) {
+            lastFadeScale = 1.0;
+        } else if (out.action != ACTION_KEEP) {
+            lastFadeScale = out.fadeCompScale;
+        }
+        return out;
+    }
+
+    /** Fades laser and LUT compensation from wherever the last fade left them to the engine's target. */
+    private Step fadeInStep(Step out, long nowMs, int safeFloor, int safeResumeBl, long fadeInMs) {
+        fadeTargetBl = safeResumeBl;
+        double progress = (fadeInMs > 0L)
+                ? clamp01((double) (nowMs - fadeStartMs) / (double) fadeInMs) : 1.0;
+        out.action = ACTION_FADE_STEP;
+        if (progress >= 1.0) {
+            state = STATE_OPEN;
+            lastFadeBl = fadeTargetBl;
+            out.state = state;
+            out.fadeBacklight = fadeTargetBl;
+            out.fadeCompScale = 1.0;
+            out.handoffToEngine = true;
+            return out;
+        }
+        double s = progress * progress * (3.0 - 2.0 * progress);
+        int start = Math.max(1, fadeStartBl);
+        int bl = (int) Math.round(start * Math.pow((double) fadeTargetBl / start, s));
+        lastFadeBl = Math.max(safeFloor, bl);
+        out.state = state;
+        out.fadeBacklight = lastFadeBl;
+        out.fadeCompScale = fadeStartScale + (1.0 - fadeStartScale) * s;
+        return out;
+    }
+
+    private Step evaluateInternal(
             FrameMetrics m,
             long nowMs,
             int sensitivity,
@@ -171,6 +220,7 @@ public final class FftbEngine {
                     fadeStartBl = safeFloor;
                     fadeTargetBl = safeResumeBl;
                     lastFadeBl = safeFloor;
+                    fadeStartScale = 0.15;
                     out.action = ACTION_OPEN_LASER;
                     out.state = state;
                     out.fadeBacklight = safeFloor;
@@ -190,7 +240,7 @@ public final class FftbEngine {
 
             if (state == STATE_FADING_OUT) {
                 int curPos = (lastFadeBl >= safeFloor) ? lastFadeBl : safeCurBl;
-                if (fadeInMs > 0L && safeResumeBl > curPos + 1) {
+                if (fadeInMs > 0L) {
                     state = STATE_FADING_IN;
                     fadeStartMs = nowMs;
                     fadeStartBl = curPos;
@@ -198,7 +248,8 @@ public final class FftbEngine {
                     out.action = ACTION_FADE_STEP;
                     out.state = state;
                     out.fadeBacklight = curPos;
-                    out.fadeCompScale = 0.45;
+                    fadeStartScale = lastFadeScale;
+                    out.fadeCompScale = fadeStartScale;
                     return out;
                 } else {
                     state = STATE_OPEN;
@@ -213,36 +264,7 @@ public final class FftbEngine {
             }
 
             if (state == STATE_FADING_IN) {
-                fadeTargetBl = Math.max(safeFloor, safeResumeBl);
-                if (fadeInMs <= 0L || fadeTargetBl <= fadeStartBl) {
-                    state = STATE_OPEN;
-                    lastFadeBl = fadeTargetBl;
-                    out.action = ACTION_FADE_STEP;
-                    out.state = state;
-                    out.fadeBacklight = fadeTargetBl;
-                    out.fadeCompScale = 1.0;
-                    out.handoffToEngine = true;
-                    return out;
-                }
-                double progress = clamp01((double) (nowMs - fadeStartMs) / (double) fadeInMs);
-                double s = progress * progress * (3.0 - 2.0 * progress);
-                int bl = interpPerceptual(fadeStartBl, fadeTargetBl, s);
-                bl = Math.max(safeFloor, Math.min(fadeTargetBl, bl));
-                lastFadeBl = bl;
-                if (progress >= 1.0) {
-                    state = STATE_OPEN;
-                    out.action = ACTION_FADE_STEP;
-                    out.state = state;
-                    out.fadeBacklight = fadeTargetBl;
-                    out.fadeCompScale = 1.0;
-                    out.handoffToEngine = true;
-                    return out;
-                }
-                out.action = ACTION_FADE_STEP;
-                out.state = state;
-                out.fadeBacklight = bl;
-                out.fadeCompScale = 0.15 + 0.85 * s;
-                return out;
+                return fadeInStep(out, nowMs, safeFloor, safeResumeBl, fadeInMs);
             }
 
             out.state = STATE_OPEN;
@@ -259,11 +281,14 @@ public final class FftbEngine {
             return out;
         }
 
+        int entryNeeded = Math.max(1, requiredEntryFrames);
         if (state == STATE_FADING_IN) {
+            if (consecutiveBlankFrames < entryNeeded) {
+                return fadeInStep(out, nowMs, safeFloor, safeResumeBl, fadeInMs);
+            }
             state = STATE_OPEN;
         }
 
-        int entryNeeded = Math.max(1, requiredEntryFrames);
         if (state == STATE_OPEN) {
             if (consecutiveBlankFrames >= entryNeeded) {
                 if (fadeOutMs <= 0L) {
@@ -278,6 +303,7 @@ public final class FftbEngine {
                 state = STATE_FADING_OUT;
                 fadeStartMs = nowMs;
                 fadeStartBl = safeCurBl;
+                fadeStartScale = lastFadeScale;
                 fadeTargetBl = safeFloor;
                 long eff0 = effectiveFadeOutMs(fadeOutMs, fadeStartBl, safeFloor);
                 double p0 = (eff0 > 0L) ? clamp01(25.0 / (double) eff0) : 1.0;
@@ -288,7 +314,7 @@ public final class FftbEngine {
                 out.action = ACTION_FADE_STEP;
                 out.state = state;
                 out.fadeBacklight = bl0;
-                out.fadeCompScale = s0;
+                out.fadeCompScale = fadeStartScale * s0;
                 return out;
             }
             out.state = STATE_OPEN;
@@ -319,7 +345,7 @@ public final class FftbEngine {
         out.action = ACTION_FADE_STEP;
         out.state = state;
         out.fadeBacklight = bl;
-        out.fadeCompScale = s;
+        out.fadeCompScale = fadeStartScale * s;
         return out;
     }
 

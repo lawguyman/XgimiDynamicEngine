@@ -40,6 +40,8 @@ public final class WebControlServer {
         DynamicEngineService.TelemetrySnapshot getTelemetry();
         boolean isBypassActive();
         void setBypassActive(boolean bypass);
+        PresetBook getPresets();
+        void updatePresets(PresetBook book);
     }
 
     private static final String COOKIE_NAME = "XGIMI_SID";
@@ -48,6 +50,7 @@ public final class WebControlServer {
     private static final int MAX_BAD_ATTEMPTS = 5;
     private static final long LOCKOUT_MS = 60_000L;
     private static final int MAX_REQUEST_BYTES = 16 * 1024;
+    private static final int MAX_BACKUP_BYTES = 64 * 1024;
     private static final int MAX_HEADER_LINE_BYTES = 8192;
 
     private static final class SessionInfo {
@@ -198,7 +201,9 @@ public final class WebControlServer {
                 }
             }
 
-            if (contentLength < 0 || contentLength > MAX_REQUEST_BYTES) {
+            int maxBody = ("/api/backup".equals(path) && isSessionValid(extractCookie(cookieHeader, COOKIE_NAME)))
+                    ? MAX_BACKUP_BYTES : MAX_REQUEST_BYTES;
+            if (contentLength < 0 || contentLength > maxBody) {
                 sendJson(out, 413, "{\"error\":\"Payload too large\"}", null);
                 return;
             }
@@ -223,7 +228,7 @@ public final class WebControlServer {
             }
             if ("GET".equals(method) && "/api/auth".equals(path)) {
                 boolean authed = isSessionValid(sid);
-                sendJson(out, 200, "{\"authenticated\":" + authed + ",\"version\":\"1.5.2\"}", null);
+                sendJson(out, 200, "{\"authenticated\":" + authed + ",\"version\":\"1.6.0\"}", null);
                 return;
             }
             if ("POST".equals(method) && "/api/login".equals(path)) {
@@ -260,6 +265,23 @@ public final class WebControlServer {
                 }
                 handleUpdateConfig(out, body);
                 return;
+            }
+
+            if ("/api/presets".equals(path) || "/api/backup".equals(path)) {
+                if (!isSessionValid(sid)) {
+                    sendJson(out, 401, "{\"error\":\"Unauthorized\"}", null);
+                    return;
+                }
+                boolean post = "POST".equals(method);
+                if (post || "GET".equals(method)) {
+                    try {
+                        if ("/api/backup".equals(path)) handleBackup(out, post, body);
+                        else handlePresets(out, post, body);
+                    } catch (IllegalArgumentException e) {
+                        sendJson(out, 400, "{\"error\":\"" + jsonEscape(e.getMessage()) + "\"}", null);
+                    }
+                    return;
+                }
             }
 
             sendJson(out, 404, "{\"error\":\"Not found\"}", null);
@@ -338,221 +360,70 @@ public final class WebControlServer {
         }
         ConfigStore.Settings next = current.copy();
 
-        boolean settingsChanged = false;
         if (json.containsKey("bypass")) {
             Boolean v = asBool(json.get("bypass"));
             if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid bypass\"}", null); return; }
             backend.setBypassActive(v);
         }
-        if (json.containsKey("enabled")) {
-            Boolean v = asBool(json.get("enabled"));
-            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid enabled\"}", null); return; }
-            next.enabled = v;
-            settingsChanged = true;
+        String invalid = SettingsCodec.apply(json, next);
+        if (invalid != null) {
+            sendJson(out, 400, "{\"error\":\"" + invalid + "\"}", null);
+            return;
         }
-        if (json.containsKey("sdrDimmingFloor")) {
-            Integer v = asInt(json.get("sdrDimmingFloor"));
-            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid sdrDimmingFloor\"}", null); return; }
-            next.sdrDimmingFloor = ConfigStore.clamp(v, 3, 300);
-            settingsChanged = true;
-        }
-        if (json.containsKey("sdrDimmingStrength")) {
-            Integer v = asInt(json.get("sdrDimmingStrength"));
-            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid sdrDimmingStrength\"}", null); return; }
-            next.sdrDimmingStrength = ConfigStore.clamp(v, ConfigStore.STRENGTH_SUBTLE, ConfigStore.STRENGTH_DEEP);
-            next.sdrMaxLinearGain = (float) ConfigStore.defaultMaxGainForStrength(next.sdrDimmingStrength);
-            settingsChanged = true;
-        }
-        if (json.containsKey("sdrLutCompensationEnabled")) {
-            Boolean v = asBool(json.get("sdrLutCompensationEnabled"));
-            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid sdrLutCompensationEnabled\"}", null); return; }
-            next.sdrLutCompensationEnabled = v;
-            settingsChanged = true;
-        }
-        if (json.containsKey("sdrHighlightKneePct")) {
-            Integer v = asInt(json.get("sdrHighlightKneePct"));
-            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid sdrHighlightKneePct\"}", null); return; }
-            next.sdrHighlightKneePct = ConfigStore.snapKnee(v);
-            settingsChanged = true;
-        }
-        if (json.containsKey("sdrKneeMode")) {
-            Integer v = asInt(json.get("sdrKneeMode"));
-            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid sdrKneeMode\"}", null); return; }
-            next.sdrKneeMode = ConfigStore.clamp(v, ConfigStore.KNEE_MODE_ADAPTIVE, ConfigStore.KNEE_MODE_MANUAL_INPUT);
-            settingsChanged = true;
-        }
-        if (json.containsKey("sdrManualKneeInputPct")) {
-            Integer v = asInt(json.get("sdrManualKneeInputPct"));
-            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid sdrManualKneeInputPct\"}", null); return; }
-            next.sdrManualKneeInputPct = ConfigStore.clampManualKnee(v);
-            settingsChanged = true;
-        }
-        if (json.containsKey("sdrLowEndLutLiftPct")) {
-            Integer v = asInt(json.get("sdrLowEndLutLiftPct"));
-            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid sdrLowEndLutLiftPct\"}", null); return; }
-            next.sdrLowEndLutLiftPct = ConfigStore.clamp(v, ConfigStore.LOW_END_LUT_MIN, ConfigStore.LOW_END_LUT_MAX);
-            settingsChanged = true;
-        }
-        if (json.containsKey("sdrLutMode")) {
-            Integer v = asInt(json.get("sdrLutMode"));
-            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid sdrLutMode\"}", null); return; }
-            next.sdrLutMode = ConfigStore.clamp(v, ConfigStore.SDR_LUT_KNEE_COMP, ConfigStore.SDR_LUT_DYNAMIC_GAMMA);
-            settingsChanged = true;
-        }
-        if (json.containsKey("hdrDimmingFloor")) {
-            Integer v = asInt(json.get("hdrDimmingFloor"));
-            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid hdrDimmingFloor\"}", null); return; }
-            next.hdrDimmingFloor = ConfigStore.clamp(v, 3, 300);
-            settingsChanged = true;
-        }
-        if (json.containsKey("hdrDimmingStrength")) {
-            Integer v = asInt(json.get("hdrDimmingStrength"));
-            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid hdrDimmingStrength\"}", null); return; }
-            next.hdrDimmingStrength = ConfigStore.clamp(v, ConfigStore.STRENGTH_SUBTLE, ConfigStore.STRENGTH_DEEP);
-            next.hdrMaxLinearGain = (float) ConfigStore.defaultMaxGainForStrength(next.hdrDimmingStrength);
-            settingsChanged = true;
-        }
-        if (json.containsKey("hdrLutCompensationEnabled")) {
-            Boolean v = asBool(json.get("hdrLutCompensationEnabled"));
-            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid hdrLutCompensationEnabled\"}", null); return; }
-            next.hdrLutCompensationEnabled = v;
-            settingsChanged = true;
-        }
-        if (json.containsKey("hdrHighlightKneePct")) {
-            Integer v = asInt(json.get("hdrHighlightKneePct"));
-            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid hdrHighlightKneePct\"}", null); return; }
-            next.hdrHighlightKneePct = ConfigStore.snapKnee(v);
-            settingsChanged = true;
-        }
-        if (json.containsKey("hdrKneeMode")) {
-            Integer v = asInt(json.get("hdrKneeMode"));
-            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid hdrKneeMode\"}", null); return; }
-            next.hdrKneeMode = ConfigStore.clamp(v, ConfigStore.KNEE_MODE_ADAPTIVE, ConfigStore.KNEE_MODE_MANUAL_INPUT);
-            settingsChanged = true;
-        }
-        if (json.containsKey("hdrManualKneeInputPct")) {
-            Integer v = asInt(json.get("hdrManualKneeInputPct"));
-            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid hdrManualKneeInputPct\"}", null); return; }
-            next.hdrManualKneeInputPct = ConfigStore.clampManualKnee(v);
-            settingsChanged = true;
-        }
-        if (json.containsKey("hdrLowEndLutLiftPct")) {
-            Integer v = asInt(json.get("hdrLowEndLutLiftPct"));
-            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid hdrLowEndLutLiftPct\"}", null); return; }
-            next.hdrLowEndLutLiftPct = ConfigStore.clamp(v, ConfigStore.LOW_END_LUT_MIN, ConfigStore.LOW_END_LUT_MAX);
-            settingsChanged = true;
-        }
-        if (json.containsKey("laserCurveMode")) {
-            Integer v = asInt(json.get("laserCurveMode"));
-            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid laserCurveMode\"}", null); return; }
-            next.laserCurveMode = ConfigStore.clamp(v, ConfigStore.LASER_CURVE_LINEAR, ConfigStore.LASER_CURVE_DEEP_DIODE);
-            settingsChanged = true;
-        }
-        if (json.containsKey("measuredPeakNits")) {
-            Integer v = asInt(json.get("measuredPeakNits"));
-            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid measuredPeakNits\"}", null); return; }
-            next.measuredPeakNits = ConfigStore.clamp(v, ConfigStore.PEAK_NITS_MIN, ConfigStore.PEAK_NITS_MAX);
-            settingsChanged = true;
-        }
-        if (json.containsKey("rgbTrimMode")) {
-            Integer v = asInt(json.get("rgbTrimMode"));
-            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid rgbTrimMode\"}", null); return; }
-            next.rgbTrimMode = ConfigStore.clamp(v, ConfigStore.TRIM_MODE_UNIFORM, ConfigStore.TRIM_MODE_SHADOW_BIAS);
-            settingsChanged = true;
-        }
-        if (json.containsKey("lowLaserRedTrimPct")) {
-            Integer v = asInt(json.get("lowLaserRedTrimPct"));
-            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid lowLaserRedTrimPct\"}", null); return; }
-            next.lowLaserRedTrimPct = ConfigStore.clamp(v, ConfigStore.RGB_TRIM_MIN, ConfigStore.RGB_TRIM_MAX);
-            settingsChanged = true;
-        }
-        if (json.containsKey("lowLaserGreenTrimPct")) {
-            Integer v = asInt(json.get("lowLaserGreenTrimPct"));
-            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid lowLaserGreenTrimPct\"}", null); return; }
-            next.lowLaserGreenTrimPct = ConfigStore.clamp(v, ConfigStore.RGB_TRIM_MIN, ConfigStore.RGB_TRIM_MAX);
-            settingsChanged = true;
-        }
-        if (json.containsKey("lowLaserBlueTrimPct")) {
-            Integer v = asInt(json.get("lowLaserBlueTrimPct"));
-            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid lowLaserBlueTrimPct\"}", null); return; }
-            next.lowLaserBlueTrimPct = ConfigStore.clamp(v, ConfigStore.RGB_TRIM_MIN, ConfigStore.RGB_TRIM_MAX);
-            settingsChanged = true;
-        }
-        if (json.containsKey("fftbEnabled")) {
-            Boolean v = asBool(json.get("fftbEnabled"));
-            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid fftbEnabled\"}", null); return; }
-            next.fftbEnabled = v;
-            settingsChanged = true;
-        }
-        if (json.containsKey("fftbSensitivity")) {
-            Integer v = asInt(json.get("fftbSensitivity"));
-            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid fftbSensitivity\"}", null); return; }
-            next.fftbSensitivity = ConfigStore.clamp(v, ConfigStore.FFTB_STRICT, ConfigStore.FFTB_AGGRESSIVE);
-            settingsChanged = true;
-        }
-        if (json.containsKey("fftbFadeMode")) {
-            Integer v = asInt(json.get("fftbFadeMode"));
-            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid fftbFadeMode\"}", null); return; }
-            next.fftbFadeMode = ConfigStore.clamp(v, ConfigStore.FFTB_FADE_INSTANT, ConfigStore.FFTB_FADE_SLOW);
-            settingsChanged = true;
-        }
-        if (json.containsKey("subtitleMaskPct")) {
-            Integer v = asInt(json.get("subtitleMaskPct"));
-            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid subtitleMaskPct\"}", null); return; }
-            next.subtitleMaskPct = ConfigStore.clamp(v, 0, 25);
-            settingsChanged = true;
-        }
-        if (json.containsKey("hudEnabled")) {
-            Boolean v = asBool(json.get("hudEnabled"));
-            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid hudEnabled\"}", null); return; }
-            next.hudEnabled = v;
-            settingsChanged = true;
-        }
-        if (json.containsKey("blockNativeDble")) {
-            Boolean v = asBool(json.get("blockNativeDble"));
-            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid blockNativeDble\"}", null); return; }
-            next.blockNativeDble = v;
-            settingsChanged = true;
-        }
-        if (json.containsKey("transitionSpeed")) {
-            Integer v = asInt(json.get("transitionSpeed"));
-            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid transitionSpeed\"}", null); return; }
-            next.transitionSpeed = ConfigStore.clamp(v, ConfigStore.TRANSITION_LOW, ConfigStore.TRANSITION_HIGH);
-            settingsChanged = true;
-        }
-        if (json.containsKey("opticalScatterGuardEnabled")) {
-            Boolean v = asBool(json.get("opticalScatterGuardEnabled"));
-            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid opticalScatterGuardEnabled\"}", null); return; }
-            next.opticalScatterGuardEnabled = v;
-            settingsChanged = true;
-        }
-        if (json.containsKey("irisMode")) {
-            Integer v = asInt(json.get("irisMode"));
-            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid irisMode\"}", null); return; }
-            next.applyIrisPreset(v);
-            settingsChanged = true;
-        }
-        if (json.containsKey("nativeContrastRatio")) {
-            Integer v = asInt(json.get("nativeContrastRatio"));
-            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid nativeContrastRatio\"}", null); return; }
-            next.nativeContrastRatio = ConfigStore.clamp(v, ConfigStore.NATIVE_CR_MIN, ConfigStore.NATIVE_CR_MAX);
-            next.ansiContrastRatio = ConfigStore.clamp(next.ansiContrastRatio, ConfigStore.ANSI_CR_MIN,
-                    Math.min(ConfigStore.ANSI_CR_MAX, next.nativeContrastRatio - 100));
-            settingsChanged = true;
-        }
-        if (json.containsKey("ansiContrastRatio")) {
-            Integer v = asInt(json.get("ansiContrastRatio"));
-            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid ansiContrastRatio\"}", null); return; }
-            next.ansiContrastRatio = ConfigStore.clamp(v, ConfigStore.ANSI_CR_MIN,
-                    Math.min(ConfigStore.ANSI_CR_MAX, next.nativeContrastRatio - 100));
-            settingsChanged = true;
-        }
+        boolean settingsChanged = json.size() > (json.containsKey("bypass") ? 1 : 0);
 
         if (settingsChanged) {
             backend.updateSettings(next);
         }
         sendJson(out, 200, buildStatusJson(backend.getSettings(), backend.getTelemetry(),
                 backend.isBypassActive()), null);
+    }
+
+    private void handlePresets(OutputStream out, boolean post, String body) throws IOException {
+        PresetBook book = backend.getPresets();
+        ConfigStore.Settings cur = backend.getSettings();
+        if (post) {
+            Map<String, Object> json = parseFlatJsonObject(body);
+            String name = (json.get("name") instanceof String) ? ((String) json.get("name")).trim() : null;
+            Object action = json.get("action");
+            if ("apply".equals(action)) {
+                if (!book.contains(name)) throw new IllegalArgumentException("Preset not found");
+                cur = book.apply(name, cur);
+                backend.updatePresets(book);
+                backend.updateSettings(cur);
+            } else if ("save".equals(action)) {
+                String err = book.save(name, cur);
+                if (err != null) throw new IllegalArgumentException(err);
+                backend.updatePresets(book);
+            } else if ("delete".equals(action)) {
+                if (!book.delete(name)) throw new IllegalArgumentException("Preset not found");
+                backend.updatePresets(book);
+            } else {
+                throw new IllegalArgumentException("Invalid action");
+            }
+        }
+        String active = book.activeName(cur);
+        StringBuilder sb = new StringBuilder("{\"active\":");
+        if (active == null) sb.append("null");
+        else sb.append('"').append(jsonEscape(active)).append('"');
+        sb.append(",\"names\":[");
+        String sep = "";
+        for (String n : book.names()) {
+            sb.append(sep).append('"').append(jsonEscape(n)).append('"');
+            sep = ",";
+        }
+        sendJson(out, 200, sb.append("]}").toString(), null);
+    }
+
+    private void handleBackup(OutputStream out, boolean post, String body) throws IOException {
+        if (post) {
+            SettingsCodec.Backup b = SettingsCodec.importBackup(body, backend.getSettings());
+            if (b.presets != null) backend.updatePresets(b.presets);
+            backend.updateSettings(b.settings);
+            sendJson(out, 200, "{\"restored\":true}", null);
+            return;
+        }
+        sendJson(out, 200, SettingsCodec.exportBackup(backend.getSettings(), backend.getPresets()), null);
     }
 
     private String createSession(long now) {
@@ -777,7 +648,7 @@ public final class WebControlServer {
         if (s == null) s = new ConfigStore.Settings();
         if (t == null) t = new DynamicEngineService.TelemetrySnapshot();
         StringBuilder sb = new StringBuilder(5600);
-        sb.append("{\"version\":\"1.5.2\",\"bypass\":").append(bypassActive).append(",\"settings\":{");
+        sb.append("{\"version\":\"1.6.0\",\"bypass\":").append(bypassActive).append(",\"settings\":{");
         sb.append("\"enabled\":").append(s.enabled);
         sb.append(",\"bypass\":").append(bypassActive);
         sb.append(",\"sdrDimmingFloor\":").append(s.sdrDimmingFloor);
@@ -799,7 +670,8 @@ public final class WebControlServer {
         sb.append(",\"hdrLowEndLutLiftPct\":").append(s.hdrLowEndLutLiftPct);
         sb.append(",\"measuredPeakNits\":").append(s.measuredPeakNits);
         sb.append(",\"laserCurveMode\":").append(s.laserCurveMode);
-        sb.append(",\"transitionSpeed\":").append(s.transitionSpeed);
+        sb.append(",\"brightenSpeed\":").append(s.brightenSpeed);
+        sb.append(",\"dimSpeed\":").append(s.dimSpeed);
         sb.append(",\"rgbTrimMode\":").append(s.rgbTrimMode);
         sb.append(",\"lowLaserRedTrimPct\":").append(s.lowLaserRedTrimPct);
         sb.append(",\"lowLaserGreenTrimPct\":").append(s.lowLaserGreenTrimPct);
@@ -822,7 +694,7 @@ public final class WebControlServer {
         return sb.toString();
     }
 
-    private static String jsonEscape(String s) {
+    static String jsonEscape(String s) {
         if (s == null) return "";
         StringBuilder sb = new StringBuilder(s.length() + 8);
         for (int i = 0; i < s.length(); i++) {
@@ -846,14 +718,6 @@ public final class WebControlServer {
 
     private static Boolean asBool(Object o) {
         return (o instanceof Boolean) ? (Boolean) o : null;
-    }
-
-    private static Integer asInt(Object o) {
-        if (o instanceof Long) {
-            long l = (Long) o;
-            if (l >= Integer.MIN_VALUE && l <= Integer.MAX_VALUE) return (int) l;
-        }
-        return null;
     }
 
     /**
@@ -1029,7 +893,7 @@ public final class WebControlServer {
             + "<body>\n"
             + "<div class=\"wrap\">\n"
             + "  <div class=\"hdr\">\n"
-            + "    <div><div class=\"title\">XGIMI Titan Noir Dynamic Engine</div><div class=\"sub\">Live Histogram, EOTF/Gamma &amp; HDR10/SDR Remote &bull; v1.5.2</div></div>\n"
+            + "    <div><div class=\"title\">XGIMI Titan Noir Dynamic Engine</div><div class=\"sub\">Live Histogram, EOTF/Gamma &amp; HDR10/SDR Remote &bull; v1.6.0</div></div>\n"
             + "    <button id=\"btnLogout\" class=\"hidden\" style=\"flex:0 0 auto;padding:7px 12px;font-size:12px;\">Lock</button>\n"
             + "  </div>\n"
             + "  <div id=\"loginView\" class=\"card\">\n"
@@ -1068,6 +932,21 @@ public final class WebControlServer {
             + "        <button id=\"btnMaster\" data-k=\"enabled\">Engine: OFF</button>\n"
             + "        <button id=\"btnBypass\" data-k=\"bypass\">A/B Bypass: OFF</button>\n"
             + "      </div>\n"
+            + "    </div>\n"
+            + "    <div class=\"card\">\n"
+            + "      <div class=\"label\">Presets &amp; Backup</div>\n"
+            + "      <div id=\"presetRow\" class=\"row\"></div>\n"
+            + "      <div class=\"row\">\n"
+            + "        <input id=\"presetName\" type=\"text\" maxlength=\"24\" placeholder=\"Preset name\" style=\"flex:2 1 140px;min-width:0;padding:9px 10px;border-radius:9px;border:1px solid var(--border);background:#0A0E14;color:var(--text);font-size:13px;\">\n"
+            + "        <button id=\"btnPresetSave\">Save Current</button>\n"
+            + "        <button id=\"btnPresetDelete\">Delete</button>\n"
+            + "      </div>\n"
+            + "      <div class=\"row\">\n"
+            + "        <button id=\"btnBackup\">Download Backup</button>\n"
+            + "        <button id=\"btnRestore\">Restore Backup</button>\n"
+            + "        <input id=\"restoreFile\" type=\"file\" accept=\".json,application/json\" class=\"hidden\">\n"
+            + "      </div>\n"
+            + "      <div id=\"presetInfo\" class=\"sub\">Presets change picture settings only, not calibration. Backups hold everything except the PIN.</div>\n"
             + "    </div>\n"
             + "    <div class=\"card\">\n"
             + "      <div class=\"label\">Mode &amp; Settings Tabs (HDR10 &bull; SDR &bull; Global)</div>\n"
@@ -1160,13 +1039,19 @@ public final class WebControlServer {
             + "    <div id=\"globalPane\" class=\"hidden\">\n"
             + "    <div class=\"card\">\n"
             + "      <div class=\"label\">Transitions &amp; Laser Response</div>\n"
-            + "      <div class=\"label\" style=\"margin-top:4px;\">Transition Speed (Anti-Flicker / Pumping)</div>\n"
+            + "      <div class=\"label\" style=\"margin-top:4px;\">Brighten Speed (Dark to Bright)</div>\n"
             + "      <div class=\"row\" style=\"margin-bottom:6px;\">\n"
-            + "        <button data-set=\"transitionSpeed\" data-val=\"0\">Low (Smooth)</button>\n"
-            + "        <button data-set=\"transitionSpeed\" data-val=\"1\">Medium</button>\n"
-            + "        <button data-set=\"transitionSpeed\" data-val=\"2\">High (Fast)</button>\n"
+            + "        <button data-set=\"brightenSpeed\" data-val=\"0\">Low (Smooth)</button>\n"
+            + "        <button data-set=\"brightenSpeed\" data-val=\"1\">Medium</button>\n"
+            + "        <button data-set=\"brightenSpeed\" data-val=\"2\">High (Fast)</button>\n"
             + "      </div>\n"
-            + "      <div class=\"sub\" style=\"margin-bottom:10px;\">Balances invisible dimming against fast cut response across bright&harr;dark transitions with bounded per-tick slew caps and reversal hold.</div>\n"
+            + "      <div class=\"label\" style=\"margin-top:4px;\">Dim Speed (Bright to Dark)</div>\n"
+            + "      <div class=\"row\" style=\"margin-bottom:6px;\">\n"
+            + "        <button data-set=\"dimSpeed\" data-val=\"0\">Low (Smooth)</button>\n"
+            + "        <button data-set=\"dimSpeed\" data-val=\"1\">Medium</button>\n"
+            + "        <button data-set=\"dimSpeed\" data-val=\"2\">High (Fast)</button>\n"
+            + "      </div>\n"
+            + "      <div class=\"sub\" style=\"margin-bottom:10px;\">Fast brightening keeps highlights from arriving late; slow dimming hides the laser moving.</div>\n"
             + "      <div class=\"label\">Laser Diode Curve Compensation</div>\n"
             + "      <div class=\"row\">\n"
             + "        <button data-set=\"laserCurveMode\" data-val=\"0\">Linear</button>\n"
@@ -1641,9 +1526,33 @@ public final class WebControlServer {
             + "  if(!$('appView').classList.contains('hidden'))telTimer=setTimeout(pollTel,125);\n"
             + "}\n"
             + "async function pollCfg(){\n"
-            + "  try{const d=await req('/api/status');renderCfg(d);}catch(e){}\n"
+            + "  try{const d=await req('/api/status');renderCfg(d);renderPresets(await req('/api/presets'));}catch(e){}\n"
             + "  if(!$('appView').classList.contains('hidden'))cfgTimer=setTimeout(pollCfg,1500);\n"
             + "}\n"
+            + "let presetSeen='';\n"
+            + "function renderPresets(d){\n"
+            + "  const key=JSON.stringify(d);if(key===presetSeen)return;presetSeen=key;\n"
+            + "  const row=$('presetRow');row.textContent='';\n"
+            + "  d.names.forEach(n=>{const b=document.createElement('button');b.textContent=n;b.className=(n===d.active)?'on':'';b.onclick=()=>{$('presetName').value=n;presetAct('apply',n);};row.appendChild(b);});\n"
+            + "}\n"
+            + "function presetMsg(m){$('presetInfo').textContent=m;}\n"
+            + "async function presetAct(action,name){\n"
+            + "  try{renderPresets(await req('/api/presets',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:action,name:name})}));renderCfg(await req('/api/status'));presetMsg((action==='apply'?'Applied: ':(action==='save'?'Saved: ':'Deleted: '))+name);}\n"
+            + "  catch(e){presetMsg(e.message);}\n"
+            + "}\n"
+            + "$('btnPresetSave').onclick=()=>{const n=$('presetName').value.trim();if(!n){presetMsg('Type a name first.');return;}const ex=Array.from($('presetRow').children).some(b=>b.textContent.toLowerCase()===n.toLowerCase());if(!ex||confirm('Replace preset \"'+n+'\" with the current settings?'))presetAct('save',n);};\n"
+            + "$('btnPresetDelete').onclick=()=>{const n=$('presetName').value.trim();if(!n){presetMsg('Type or tap the preset to delete first.');return;}if(confirm('Delete preset \"'+n+'\"?'))presetAct('delete',n);};\n"
+            + "$('btnBackup').onclick=async()=>{\n"
+            + "  try{const d=await req('/api/backup');const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(d,null,1)],{type:'application/json'}));a.download='xgimi-dynamic-engine-backup-'+new Date().toISOString().slice(0,10)+'.json';a.click();presetMsg('Backup downloaded.');}\n"
+            + "  catch(e){presetMsg(e.message);}\n"
+            + "};\n"
+            + "$('btnRestore').onclick=()=>$('restoreFile').click();\n"
+            + "$('restoreFile').onchange=async()=>{\n"
+            + "  const f=$('restoreFile').files[0];$('restoreFile').value='';if(!f)return;\n"
+            + "  if(!confirm('Restore \"'+f.name+'\"? This replaces all current settings and presets.'))return;\n"
+            + "  try{await req('/api/backup',{method:'POST',headers:{'Content-Type':'application/json'},body:await f.text()});renderCfg(await req('/api/status'));renderPresets(await req('/api/presets'));presetMsg('Backup restored.');}\n"
+            + "  catch(e){presetMsg(e.message);}\n"
+            + "};\n"
             + "async function patch(obj){\n"
             + "  try{const d=await req('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(obj)});renderCfg(d);$('appMsg').textContent='';}\n"
             + "  catch(e){$('appMsg').textContent=e.message;}\n"

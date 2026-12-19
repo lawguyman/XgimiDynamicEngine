@@ -71,7 +71,11 @@ public final class XgimiHardwareBridge {
 
     private static Method sParcelObtainForBinder;
     private static boolean sParcelObtainChecked;
-    private static final Object BINDER_LOCK = new Object();
+    // One lock per service, so a slow laser write never blocks LUT writes or signal reads
+    private static final Object DM_LOCK = new Object();
+    private static final Object TV_LOCK = new Object();
+    private static final Object FAC_LOCK = new Object();
+    private static final Object LUT_LOCK = new Object();
 
     private volatile IBinder dmBinder;
     private volatile IBinder tvBinder;
@@ -176,7 +180,7 @@ public final class XgimiHardwareBridge {
     // --- Laser control (RAM-only TX 116/117 + TX 27/28) ---
 
     public int getDlpLumensMode() {
-        synchronized (BINDER_LOCK) {
+        synchronized (DM_LOCK) {
             IBinder b = dmBinder;
             if (b == null) return -1;
             Parcel d = obtainParcel(b), r = Parcel.obtain();
@@ -193,7 +197,7 @@ public final class XgimiHardwareBridge {
 
     /** Returns int[]{allLevelBy1000, maxAllLvlBy1000, sysSettingLevel} or null. */
     public int[] readUserLumens1000() {
-        synchronized (BINDER_LOCK) {
+        synchronized (DM_LOCK) {
             IBinder b = dmBinder;
             if (b == null) return null;
             Parcel d = obtainParcel(b), r = Parcel.obtain();
@@ -235,7 +239,7 @@ public final class XgimiHardwareBridge {
 
     /** Writes 3..maxLaser in RAM only (bSave=false, preserves WB & thermal guard). */
     public boolean setLaserLevel(int level) {
-        synchronized (BINDER_LOCK) {
+        synchronized (DM_LOCK) {
             IBinder b = dmBinder;
             if (b == null) return false;
             int clamped = Math.max(FINE_MIN_LASER, Math.min(maxLaser, level));
@@ -288,7 +292,7 @@ public final class XgimiHardwareBridge {
     }
 
     public boolean setLaserOutputEnabled(boolean on) {
-        synchronized (BINDER_LOCK) {
+        synchronized (DM_LOCK) {
             IBinder b = dmBinder;
             if (b == null) return false;
             Parcel d = obtainParcel(b), r = Parcel.obtain();
@@ -314,8 +318,17 @@ public final class XgimiHardwareBridge {
         return vid != null && vid;
     }
 
+    /** Like isPlayingHdr(), but reports SignalState.UNKNOWN when a read fails instead of guessing SDR. */
+    public int readHdrState() {
+        int hdrType = getHdrType();
+        if (hdrType > 0) return SignalState.HDR;
+        Boolean vid = dmReadBool(DM_TX_IS_PLAYING_HDR);
+        if (vid != null && vid) return SignalState.HDR;
+        return (hdrType < 0 || vid == null) ? SignalState.UNKNOWN : SignalState.SDR;
+    }
+
     public int getHdrType() {
-        synchronized (BINDER_LOCK) {
+        synchronized (TV_LOCK) {
             IBinder b = tvBinder;
             if (b == null) return -1;
             Parcel d = obtainParcel(b), r = Parcel.obtain();
@@ -348,7 +361,7 @@ public final class XgimiHardwareBridge {
 
     /** Sets native DBLE type (0=OFF disables hardware & clears active mode's DB flag, no toast). */
     public boolean setDynamicBlackType(int type) {
-        synchronized (BINDER_LOCK) {
+        synchronized (DM_LOCK) {
             IBinder b = dmBinder;
             if (b == null) return false;
             Parcel d = obtainParcel(b), r = Parcel.obtain();
@@ -366,7 +379,7 @@ public final class XgimiHardwareBridge {
     }
 
     public boolean setTvGammaLevel(int level) {
-        synchronized (BINDER_LOCK) {
+        synchronized (TV_LOCK) {
             IBinder b = tvBinder;
             if (b == null) return false;
             Parcel d = obtainParcel(b), r = Parcel.obtain();
@@ -385,7 +398,7 @@ public final class XgimiHardwareBridge {
 
     /** Hardware RGB current telemetry [R, G, B] or null. */
     public int[] getCurHwCurrentRgb() {
-        synchronized (BINDER_LOCK) {
+        synchronized (FAC_LOCK) {
             IBinder b = facBinder;
             if (b == null) return null;
             Parcel d = obtainParcel(b), r = Parcel.obtain();
@@ -420,7 +433,7 @@ public final class XgimiHardwareBridge {
     public boolean setGammaLut256Rgb(char[] rLut, char[] gLut, char[] bLut) {
         if (rLut == null || gLut == null || bLut == null
                 || rLut.length != 256 || gLut.length != 256 || bLut.length != 256) return false;
-        synchronized (BINDER_LOCK) {
+        synchronized (LUT_LOCK) {
             IBinder b = mtkDispBinder;
             if (b == null) return false;
             Parcel d = obtainParcel(b), r = Parcel.obtain();
@@ -467,7 +480,7 @@ public final class XgimiHardwareBridge {
     // --- Generic helpers ---
 
     private Boolean dmReadBool(int tx) {
-        synchronized (BINDER_LOCK) {
+        synchronized (DM_LOCK) {
             IBinder b = dmBinder;
             if (b == null) return null;
             Parcel d = obtainParcel(b), r = Parcel.obtain();
@@ -483,7 +496,7 @@ public final class XgimiHardwareBridge {
     }
 
     private int dmReadInt(int tx) {
-        synchronized (BINDER_LOCK) {
+        synchronized (DM_LOCK) {
             IBinder b = dmBinder;
             if (b == null) return -1;
             Parcel d = obtainParcel(b), r = Parcel.obtain();
@@ -499,7 +512,7 @@ public final class XgimiHardwareBridge {
     }
 
     private int tvWinReadInt(int tx, int win) {
-        synchronized (BINDER_LOCK) {
+        synchronized (TV_LOCK) {
             IBinder b = tvBinder;
             if (b == null) return -1;
             Parcel d = obtainParcel(b), r = Parcel.obtain();

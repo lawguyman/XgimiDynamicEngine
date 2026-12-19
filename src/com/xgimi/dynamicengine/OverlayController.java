@@ -65,7 +65,9 @@ public final class OverlayController {
     private Button pBtnKnee;
     private Button pBtnLowEndLift;
     private Button pBtnLaserCurve;
-    private Button pBtnTransitionSpeed;
+    private Button pBtnPreset;
+    private Button pBtnBrightenSpeed;
+    private Button pBtnDimSpeed;
     private Button pBtnScatterGuard;
     private Button pBtnIrisMode;
     private Button pBtnTrimRed;
@@ -425,9 +427,20 @@ public final class OverlayController {
                 callback.onConfigChanged();
                 refreshPanelLabels();
             });
-            pBtnTransitionSpeed = makePanelBtn(uiCtx, v -> {
+            pBtnPreset = makePanelBtn(uiCtx, v -> {
+                if (config.applyNextPreset() != null) callback.onConfigChanged();
+                refreshPanelLabels();
+            });
+            pBtnBrightenSpeed = makePanelBtn(uiCtx, v -> {
                 ConfigStore.Settings cfg = config.load();
-                cfg.transitionSpeed = (cfg.transitionSpeed + 1) % 3;
+                cfg.brightenSpeed = (cfg.brightenSpeed + 1) % 3;
+                config.save(cfg);
+                callback.onConfigChanged();
+                refreshPanelLabels();
+            });
+            pBtnDimSpeed = makePanelBtn(uiCtx, v -> {
+                ConfigStore.Settings cfg = config.load();
+                cfg.dimSpeed = (cfg.dimSpeed + 1) % 3;
                 config.save(cfg);
                 callback.onConfigChanged();
                 refreshPanelLabels();
@@ -501,9 +514,9 @@ public final class OverlayController {
             pBtnClose = makePanelBtn(uiCtx, v -> hidePanelInternal());
 
             Button[] btns = {
-                    pBtnEngine, pBtnBypass, pBtnProfile,
+                    pBtnEngine, pBtnBypass, pBtnPreset, pBtnProfile,
                     pBtnFloor, pBtnStrength, pBtnLutComp, pBtnSdrCurve, pBtnKnee, pBtnLowEndLift,
-                    pBtnLaserCurve, pBtnTransitionSpeed, pBtnScatterGuard, pBtnIrisMode, pBtnTrimRed, pBtnTrimGreen, pBtnTrimBlue,
+                    pBtnLaserCurve, pBtnBrightenSpeed, pBtnDimSpeed, pBtnScatterGuard, pBtnIrisMode, pBtnTrimRed, pBtnTrimGreen, pBtnTrimBlue,
                     pBtnFftb, pBtnFftbFade, pBtnHud, pBtnBlockDble, pBtnClose
             };
             for (Button b : btns) {
@@ -597,7 +610,9 @@ public final class OverlayController {
         pBtnLowEndLift.setText(tag + " Low-End LUT Lift: "
                 + ConfigStore.lowEndLutLabel(cfg.lowEndLutLiftPct(panelTargetHdr)));
         pBtnLaserCurve.setText("Global Laser Curve: " + ConfigStore.laserCurveLabel(cfg.laserCurveMode));
-        pBtnTransitionSpeed.setText("Transition: " + ConfigStore.transitionSpeedLabel(cfg.transitionSpeed));
+        pBtnPreset.setText("Preset: " + config.presetLabel(cfg));
+        pBtnBrightenSpeed.setText("Brighten Speed: " + ConfigStore.transitionSpeedLabel(cfg.brightenSpeed));
+        pBtnDimSpeed.setText("Dim Speed: " + ConfigStore.transitionSpeedLabel(cfg.dimSpeed));
         pBtnScatterGuard.setText("ANSI Scatter Guard: " + (cfg.opticalScatterGuardEnabled ? "ON" : "OFF"));
         pBtnScatterGuard.setTextColor(Color.parseColor(cfg.opticalScatterGuardEnabled ? "#4ADE80" : "#F1F5F9"));
         pBtnIrisMode.setText(String.format(Locale.US, "Iris Profile: %s (%d:%d)",
