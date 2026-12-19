@@ -1,6 +1,6 @@
-﻿<#
+<#
 .SYNOPSIS
-    Installs XGIMI Dynamic Engine v1.5.2 on XGIMI Titan Noir, removes legacy EBL app
+    Installs XGIMI Dynamic Engine v1.6.0 on XGIMI Titan Noir, removes legacy EBL app
     if present, grants overlay & Android 14 restricted accessibility permissions,
     enables and verifies RemoteHotkeyService, and launches the app.
 
@@ -18,7 +18,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$EngineApk = Join-Path $ScriptDir "XgimiDynamicEngine-v1.5.2.apk"
+$EngineApk = Join-Path $ScriptDir "XgimiDynamicEngine-v1.6.0.apk"
 
 function Find-Adb {
     $cmd = Get-Command "adb.exe" -ErrorAction SilentlyContinue
@@ -62,7 +62,7 @@ function Test-HotkeyBound {
 }
 
 Write-Host "============================================================" -ForegroundColor Cyan
-Write-Host "  XGIMI Dynamic Engine v1.5.2 (Titan Noir) - Installer" -ForegroundColor Cyan
+Write-Host "  XGIMI Dynamic Engine v1.6.0 (Titan Noir) - Installer" -ForegroundColor Cyan
 Write-Host "============================================================" -ForegroundColor Cyan
 Write-Host ""
 
@@ -118,10 +118,10 @@ if ($hasLegacy -match "com\.xgimi\.eblcontrol") {
 }
 
 Write-Host ""
-Write-Host "[3/5] Installing XGIMI Dynamic Engine v1.2.0..." -ForegroundColor Cyan
+Write-Host "[3/5] Installing XGIMI Dynamic Engine v1.6.0..." -ForegroundColor Cyan
 & $Adb -s $Device install -r $EngineApk
 if ($LASTEXITCODE -ne 0) { throw "Failed to install XGIMI Dynamic Engine APK." }
-Write-Host "[OK] Installed v1.2.0." -ForegroundColor Green
+Write-Host "[OK] Installed v1.6.0." -ForegroundColor Green
 
 Write-Host ""
 Write-Host "[4/5] Granting Overlay, Restricted Settings & Remote Hotkey permissions..." -ForegroundColor Cyan
@@ -180,6 +180,6 @@ Write-Host "============================================================" -Foreg
 Write-Host "Toggle 'Engine: ON' in the app on your Titan Noir."
 Write-Host "Phone/Tablet Web Remote is available on http://${ProjectorIp}:8787"
 Write-Host "using the 6-digit PIN shown on the app screen."
-Write-Host "During playback, press 2x Shortcut (Star), 2x Mute, Hold Menu/Settings,"
-Write-Host "or Hold Back to open the Quick-Tune Sidebar."
+Write-Host "During playback: 2x Shortcut (Star) or Hold Menu/Settings opens the Quick-Tune Sidebar,"
+Write-Host "2x Mute toggles A/B Bypass, and Hold Back toggles the top HUD."
 Write-Host ""

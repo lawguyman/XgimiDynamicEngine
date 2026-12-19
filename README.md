@@ -1,10 +1,26 @@
-# XGIMI Dynamic Engine (`v1.5.2`) — XGIMI Titan Noir
+# XGIMI Dynamic Engine (`v1.6.0`) — XGIMI Titan Noir
 
 Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardware Dynamic Gamma LUT (`0..4095`)**, **immediate Fade-to-Black (FFTB) laser blackout**, **independent SDR & HDR10 profiles**, and a **3-Tab LAN Web Remote (`HDR10` / `SDR` / `Global`) with Live Histogram & Luma Waveform Video and Interactive EOTF/Gamma Graph** for the **XGIMI Titan Noir** (`H0063` / MediaTek MT9655 / Android 14).
 
 - **100% RAM-only hardware writes** — zero flash/NVRAM wear (`bSave=false` laser writes and pure RAM `disp_set_gamma_curve` 256-pt LUT writes). Disabling, bypassing, or uninstalling restores 100% factory laser and neutral identity LUT.
 - **No Shizuku or root required** — runs natively as a foreground Android service and survives reboots cleanly.
 - **One-click Windows installer & uninstaller included** (`Install.bat` / `Uninstall.bat`).
+
+---
+
+## What's New (`v1.6.0`)
+
+- **Presets and backup:** save named presets in the Web Remote and switch them from the TV app or Quick-Tune panel. Download or restore a backup of all settings and presets (the PIN is never included).
+- **Separate Brighten and Dim speeds** replace the single Transition Speed. Existing installs keep their old speed for both.
+- **Smoother ramps:** laser/LUT writes and status polling run on their own threads, and ramps continue between captured frames. Timing: `adb shell dumpsys activity service com.xgimi.dynamicengine/.DynamicEngineService`
+
+## What's New (`v1.5.3`)
+
+- Brief black frames no longer cause a brightness dip: FFTB waits for 2 consecutive black captures, and aborted fades continue from their current level.
+- Static UI Hold waits until the laser has settled, so a still image after a cut finishes dimming.
+- The subtitle-only LUT gain cap eases in (0.4 s) and out (1.5 s) instead of switching in one frame.
+- SDR/HDR switches need a confirming read, and the engine's own dimmed level can no longer become the laser ceiling.
+- Unexpected engine errors restore laser and LUT before retrying, and boot recovery reopens the laser even if the TV/LUT services are late.
 
 ---
 
@@ -20,9 +36,9 @@ Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardwa
 3. **Laser Diode Roll-Off & Low-Laser Per-Channel RGB Tint Trim**
    - **Laser Curve Compensation (`Linear`, `Diode Soft`, `Diode Deep`):** Binary-search inversion corrects laser diode efficiency droop at low current levels so commanded light matches LUT gain.
    - **Per-Channel RGB Trim (`-10%..+10%`, `Uniform` / `Shadow-Bias`):** White-point normalized independent R/G/B 256-pt LUTs (zero early `4095` clipping) faded smoothly below `250/1000` laser to neutralize low-current laser color shift.
-4. **Laser-First Anti-Flicker Commits, Transition Speed & Perceptual Scene Analysis (`VSSCapture` Pre-LUT)**
+4. **Laser-First Anti-Flicker Commits, Brighten/Dim Speeds & Perceptual Scene Analysis (`VSSCapture` Pre-LUT)**
    - **Laser-First Phase Alignment (`v1.5.2`):** Based on live MT5877 hardware timing (`setLaserLevel` blocks synchronously `~49 ms` while `setGammaLut256` takes `~7.8 ms`), always commits **laser first, LUT second** in both directions and defers the `~22 ms` brightness poll during active ramps to eliminate bright↔dark strobe flicker.
-   - **Transition Speed (`Low (Smooth)` / `Medium` / `High (Fast)`):** Pairs bounded cut-window log-slew caps with a `200 ms` exit taper, a **3-frame median demand pre-filter**, and a **direction-reversal hold** to eliminate breathing/pumping on dissolves, pans, and rapid cuts.
+   - **Brighten Speed and Dim Speed (each `Low (Smooth)` / `Medium` / `High (Fast)`):** Pairs bounded cut-window log-slew caps with a `200 ms` exit taper, a **3-frame median demand pre-filter**, and a **direction-reversal hold** to eliminate breathing/pumping on dissolves, pans, and rapid cuts.
    - Pre-LUT capture (`MON_OUT` with `MAIN` fallback, post-LUT inverse 256-pt de-compensation fallback, and vendor-first native library staging including Android 14 `libdl_android.so`/`ld-android.so` deps) prevents LUT feedback loops, paired with Peak-RGB `max(R,G,B)` chroma headroom protection, BT.2020 HDR10 luma, 2-frame shot-cut confirmation, variance-adaptive firelight anti-pump, shadow-density fog guard, smart 16:9 bottom-band unmasking, subtitle-only black `<=3.0x` LUT gain cap, **Static UI Hold** (exempting pure/near-black frames so FFTB is uninterrupted), SDR ↔ HDR10 NVRAM gamma isolation, DRM/HDCP recovery, and crash-safe ceiling recovery.
 5. **Immediate FFTB (Full-Frame Total Blackout) + 40 Hz Fade Times + Instant A/B Bypass**
    - Blanks laser to `0` nits with **4 selectable fade profiles**: **`Instant (0s)`**, **`Fast (0.5s)`**, **`Cinema (1.0s)`**, and **`Slow (2.0s)`** (smoothly ramping down on pure-black frames at 40 Hz), 4-phase interleaved `2x2` full-frame scan, instant wake on the 1st non-blank or subtitle pixel at `3/1000`, and a `1.5 s` stale-frame failsafe.
@@ -49,16 +65,16 @@ Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardwa
    - Ensure your PC is on the same LAN as the projector and **ADB** (`adb.exe`) is available on `PATH` (or placed in the unzipped installer folder).
 
 ### Install Steps
-1. Download and **unzip** `XgimiDynamicEngine-v1.5.2-InstallPackage.zip`.
+1. Download and **unzip** `XgimiDynamicEngine-v1.6.0-InstallPackage.zip`.
 2. Double-click **`Install.bat`** (or run `.\Install-XgimiTitanNoir.ps1` in PowerShell).
 3. Enter your Titan Noir's **IP address** when prompted (and accept **"Allow USB debugging?"** on the projector).
-4. The script automatically removes any legacy `com.xgimi.eblcontrol`, installs **`XgimiDynamicEngine-v1.5.2.apk`**, grants **`SYSTEM_ALERT_WINDOW`** + Android 14 package/UID **`ACCESS_RESTRICTED_SETTINGS`**, enables **`RemoteHotkeyService`**, and launches the app.
+4. The script automatically removes any legacy `com.xgimi.eblcontrol`, installs **`XgimiDynamicEngine-v1.6.0.apk`**, grants **`SYSTEM_ALERT_WINDOW`** + Android 14 package/UID **`ACCESS_RESTRICTED_SETTINGS`**, enables **`RemoteHotkeyService`**, and launches the app.
 
 ### Manual ADB Install (Optional)
 ```powershell
 adb connect <PROJECTOR_IP>:5555
 adb -s <PROJECTOR_IP>:5555 uninstall com.xgimi.eblcontrol
-adb -s <PROJECTOR_IP>:5555 install -r XgimiDynamicEngine-v1.5.2.apk
+adb -s <PROJECTOR_IP>:5555 install -r XgimiDynamicEngine-v1.6.0.apk
 adb -s <PROJECTOR_IP>:5555 shell appops set com.xgimi.dynamicengine SYSTEM_ALERT_WINDOW allow
 adb -s <PROJECTOR_IP>:5555 shell appops set com.xgimi.dynamicengine ACCESS_RESTRICTED_SETTINGS allow
 adb -s <PROJECTOR_IP>:5555 shell settings put secure enabled_accessibility_services com.xgimi.dynamicengine/com.xgimi.dynamicengine.RemoteHotkeyService
@@ -86,7 +102,7 @@ adb -s <PROJECTOR_IP>:5555 shell am start -n com.xgimi.dynamicengine/.MainActivi
 | **Highlight Knee** | SDR / HDR | `Adaptive (55%–90%)` / `Manual Input (25%–85%)` | `Adaptive 75%` | Live-bending C1 highlight roll-off slider under the EOTF graph (hidden in SDR `Dynamic Gamma`; tap value to reset). |
 | **Low-End LUT Lift** | SDR / HDR | `-20 .. +20` | `0` | Precision `1%–15%` shadow-toe slider pinning code `0 -> 0` and leaving midtones untouched (tap value to reset). |
 | **Measured Peak Nits** | HDR Only | `50 .. 500` (`170`) | `170` | Calibrates ST.2084 PQ HDR10 luminance scaling to your screen/throw. |
-| **Transition Speed** | Global | `Low (Smooth)`, `Medium`, `High (Fast)` | `Medium` | Bounded slew caps, exit taper & reversal hold to prevent bright↔dark flicker and pumping. |
+| **Brighten Speed / Dim Speed** | Global | `Low (Smooth)`, `Medium`, `High (Fast)` | `Medium` | Bounded slew caps, exit taper & reversal hold to prevent bright↔dark flicker and pumping. |
 | **Laser Diode Curve** | Global | `Linear`, `Diode Soft`, `Diode Deep` | `Diode Soft` | Compensates low-current laser efficiency droop. |
 | **Low-Laser RGB Trim** | Global | `-10% .. +10%` (`R/G/B`), `Uniform` / `Shadow-Bias` | `0% / Shadow-Bias` | Neutralizes tint shift when laser dims below `250/1000`. |
 | **FFTB Blackout** | Global | `ON` / `OFF`, Sensitivity, Fade (`Instant (0s)`, `Fast (0.5s)`, `Cinema (1.0s)`, `Slow (2.0s)`) | `ON / Video Black / Cinema (1.0s)` | Blanks laser on pure-black frames (40 Hz timed fade or instant) and wakes cleanly on content/subtitles. |
@@ -98,7 +114,7 @@ adb -s <PROJECTOR_IP>:5555 shell am start -n com.xgimi.dynamicengine/.MainActivi
 
 ## Building & Testing from Source
 
-- Run JDK 17 desktop unit tests (`DynamicEngineUnitTests`: **124 checks** covering LUT math, Dynamic Gamma, Manual Input Knee, Low-End LUT Lift, white-point normalized RGB trim, inverse LUT builder, PQ EOTF, Transition Speed & anti-pump/reversal-hold/median-filter logic, pure-black FFTB hold exemption, 4-phase FFTB & all 4 timed fades, optional ANSI scatter guard & Dynamic Iris, 16:9 unmasking, subtitle gain cap, capture-loss recovery, `64×32` Luma Waveform, native DBLE config/telemetry, and 3-tab Web HTTP API).
+- Run JDK 17 desktop unit tests (`DynamicEngineUnitTests`: **160 checks** covering presets and backup, the output thread, separate Brighten/Dim speeds, LUT math, Dynamic Gamma, Manual Input Knee, Low-End LUT Lift, white-point normalized RGB trim, inverse LUT builder, PQ EOTF, Transition Speed & anti-pump/reversal-hold/median-filter logic, pure-black FFTB hold exemption, 4-phase FFTB & all 4 timed fades, optional ANSI scatter guard & Dynamic Iris, 16:9 unmasking, subtitle gain cap, capture-loss recovery, `64×32` Luma Waveform, native DBLE config/telemetry, and 3-tab Web HTTP API).
 - Build signed APK cleanly with `.\build_apk.ps1` (uses `aapt2`, `javac`, `d8`, `zipalign`, `apksigner`).
 
 ---

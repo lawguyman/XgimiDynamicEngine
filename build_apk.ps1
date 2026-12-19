@@ -1,79 +1,58 @@
-$ErrorActionPreference = "Stop"
+<#
+Builds, tests and signs the APK. Paths are found automatically.
+The signing key is kept OUTSIDE this folder. Never commit it: updates only install with the same key.
+#>
+param(
+    [string]$SdkDir = "$env:LOCALAPPDATA\Android\Sdk",
+    [string]$JdkDir = $env:JAVA_HOME,
+    [string]$KeyDir = (Join-Path (Split-Path $PSScriptRoot) 'XgimiDynamicEngine-signing-key-KEEP-PRIVATE')
+)
+$ErrorActionPreference = 'Stop'
+function Assert-Ok([string]$What) { if ($LASTEXITCODE -ne 0) { throw "$What failed" } }
 
-$ProjDir = "c:\Users\Steven\Downloads\hisense_pq_apks\XgimiDynamicEngine"
-$OutApk  = "c:\Users\Steven\Downloads\hisense_pq_apks\XgimiDynamicEngine-v1.5.2.apk"
-$SdkDir  = "C:\Users\Steven\AppData\Local\Android\Sdk"
-$BtDir   = "$SdkDir\build-tools\32.0.0"
-$AndroidJar = "$SdkDir\platforms\android-32\android.jar"
-$JdkDir  = "C:\Users\Steven\.gemini\antigravity\brain\837f675b-e686-46df-9fda-fc16e0c5f553\scratch\jdk17"
+$Version = ([xml](Get-Content "$PSScriptRoot\AndroidManifest.xml" -Raw)).manifest.versionName
+$OutApk = "$PSScriptRoot\XgimiDynamicEngine-v$Version.apk"
+$Bt = (Get-ChildItem "$SdkDir\build-tools" -Directory | Where-Object { $_.Name -match '^\d+(\.\d+){1,3}$' } | Sort-Object { [version]$_.Name } | Select-Object -Last 1).FullName
+$AndroidJar = (Get-ChildItem "$SdkDir\platforms" -Directory | Sort-Object { [int]($_.Name -replace '\D', '') } | Select-Object -Last 1).FullName + '\android.jar'
+$Jbin = Join-Path $JdkDir 'bin'
+$B = "$PSScriptRoot\build"
+if (Test-Path $B) { Remove-Item -Recurse -Force $B }
+New-Item -ItemType Directory "$B\gen", "$B\classes", "$B\test", "$B\dex" | Out-Null
 
-$env:JAVA_HOME = $JdkDir
-$env:PATH = "$JdkDir\bin;$env:PATH"
+Write-Host '[1/6] Resources'
+& "$Bt\aapt2.exe" compile --dir "$PSScriptRoot\res" -o "$B\res.zip"; Assert-Ok 'aapt2 compile'
+& "$Bt\aapt2.exe" link -I $AndroidJar --manifest "$PSScriptRoot\AndroidManifest.xml" -o "$B\app.apk" --java "$B\gen" "$B\res.zip"; Assert-Ok 'aapt2 link'
 
-$BuildDir = "$ProjDir\build"
-if (Test-Path $BuildDir) { Remove-Item -Recurse -Force $BuildDir }
-New-Item -ItemType Directory -Force -Path "$BuildDir\gen","$BuildDir\classes","$BuildDir\dex" | Out-Null
+Write-Host '[2/6] Java'
+$src = @(Get-ChildItem "$B\gen", "$PSScriptRoot\src" -Filter *.java -Recurse | ForEach-Object FullName)
+& "$Jbin\javac.exe" -nowarn -source 11 -target 11 -encoding UTF-8 -cp $AndroidJar -d "$B\classes" $src; Assert-Ok 'javac'
 
-Write-Host "[1/6] Compiling resources with aapt2..."
-& "$BtDir\aapt2.exe" compile --dir "$ProjDir\res" -o "$BuildDir\res.zip"
-if ($LASTEXITCODE -ne 0) { throw "aapt2 compile failed" }
+Write-Host '[3/6] Unit tests'
+$tests = @(Get-ChildItem "$PSScriptRoot\test" -Filter *.java -Recurse | ForEach-Object FullName)
+& "$Jbin\javac.exe" -nowarn -encoding UTF-8 -cp "$B\classes;$AndroidJar" -d "$B\test" $tests; Assert-Ok 'test javac'
+& "$Jbin\java.exe" -cp "$B\test;$B\classes;$AndroidJar" com.xgimi.dynamicengine.DynamicEngineUnitTests; Assert-Ok 'unit tests'
 
-Write-Host "[2/6] Linking APK and generating R.java..."
-& "$BtDir\aapt2.exe" link `
-    -I "$AndroidJar" `
-    --manifest "$ProjDir\AndroidManifest.xml" `
-    -o "$BuildDir\base.apk" `
-    --java "$BuildDir\gen" `
-    "$BuildDir\res.zip"
-if ($LASTEXITCODE -ne 0) { throw "aapt2 link failed" }
+Write-Host '[4/6] Dex'
+& "$Jbin\jar.exe" cf "$B\classes.jar" -C "$B\classes" .; Assert-Ok 'jar'
+& "$Jbin\java.exe" -cp "$Bt\lib\d8.jar" com.android.tools.r8.D8 --release --min-api 26 --lib $AndroidJar --output "$B\dex" "$B\classes.jar"; Assert-Ok 'd8'
 
-Write-Host "[3/6] Compiling Java sources..."
-$JavaFiles = @(Get-ChildItem -Path "$BuildDir\gen","$ProjDir\src" -Filter "*.java" -Recurse | ForEach-Object { $_.FullName })
-& "$JdkDir\bin\javac.exe" -source 11 -target 11 -encoding UTF-8 `
-    -cp "$AndroidJar" `
-    -d "$BuildDir\classes" `
-    @JavaFiles
-if ($LASTEXITCODE -ne 0) { throw "javac failed" }
+Write-Host '[5/6] Package'
+Push-Location "$B\dex"
+try { & "$Bt\aapt.exe" add "$B\app.apk" classes.dex | Out-Null; Assert-Ok 'aapt add' } finally { Pop-Location }
+& "$Bt\zipalign.exe" -f -p 4 "$B\app.apk" "$B\aligned.apk"; Assert-Ok 'zipalign'
 
-Write-Host "[4/6] Dexing bytecode with d8..."
-$ClassFiles = @(Get-ChildItem -Path "$BuildDir\classes" -Filter "*.class" -Recurse | ForEach-Object { $_.FullName })
-& "$JdkDir\bin\java.exe" -Xmx1024M -cp "$BtDir\lib\d8.jar" com.android.tools.r8.D8 --min-api 26 --lib "$AndroidJar" --output "$BuildDir\dex" @ClassFiles
-if ($LASTEXITCODE -ne 0) { throw "d8 failed" }
-
-Write-Host "[5/6] Packaging classes.dex and aligning APK..."
-Copy-Item "$BuildDir\base.apk" "$BuildDir\unaligned.apk" -Force
-python -c "import zipfile; z=zipfile.ZipFile(r'$BuildDir\unaligned.apk','a',zipfile.ZIP_DEFLATED); z.write(r'$BuildDir\dex\classes.dex','classes.dex'); z.close()"
-if ($LASTEXITCODE -ne 0) { throw "zip classes.dex failed" }
-
-& "$BtDir\zipalign.exe" -f -p 4 "$BuildDir\unaligned.apk" "$BuildDir\aligned.apk"
-if ($LASTEXITCODE -ne 0) { throw "zipalign failed" }
-
-Write-Host "[6/6] Signing APK with apksigner..."
-$Keystore = "$ProjDir\xgimi-dynamic-engine.jks"
-if (!(Test-Path $Keystore)) {
-    & "$JdkDir\bin\keytool.exe" -genkeypair -v `
-        -keystore "$Keystore" `
-        -alias xgimi_dyn `
-        -keyalg RSA -keysize 2048 -validity 10000 `
-        -storepass xgimi123 -keypass xgimi123 `
-        -dname "CN=XgimiDynamicEngine, OU=Projector, O=Local, C=US"
-    if ($LASTEXITCODE -ne 0) { throw "keytool failed" }
+Write-Host '[6/6] Sign'
+$Ks = "$KeyDir\xgimi-dynamic-engine.jks"; $Pw = "$KeyDir\password.txt"
+if (-not (Test-Path $Ks)) {
+    New-Item -ItemType Directory -Force $KeyDir | Out-Null
+    $bytes = New-Object byte[] 24
+    $rng = [Security.Cryptography.RandomNumberGenerator]::Create(); $rng.GetBytes($bytes); $rng.Dispose()
+    [IO.File]::WriteAllText($Pw, ([BitConverter]::ToString($bytes) -replace '-', ''))
+    & "$Jbin\keytool.exe" -genkeypair -keystore $Ks -alias xgimi_dyn -keyalg RSA -keysize 2048 -validity 10000 `
+        -storepass:file $Pw -keypass:file $Pw -dname 'CN=XgimiDynamicEngine, OU=Projector, O=Local, C=US'; Assert-Ok 'keytool'
+    Write-Host "Created a NEW signing key in $KeyDir. Back it up."
 }
-
-& "$JdkDir\bin\java.exe" -cp "$BtDir\lib\apksigner.jar" com.android.apksigner.ApkSignerTool sign `
-    --v1-signing-enabled true `
-    --v2-signing-enabled true `
-    --v3-signing-enabled true `
-    --ks "$Keystore" `
-    --ks-key-alias xgimi_dyn `
-    --ks-pass pass:xgimi123 `
-    --key-pass pass:xgimi123 `
-    --out "$OutApk" `
-    "$BuildDir\aligned.apk"
-if ($LASTEXITCODE -ne 0) { throw "apksigner sign failed" }
-
-& "$JdkDir\bin\java.exe" -cp "$BtDir\lib\apksigner.jar" com.android.apksigner.ApkSignerTool verify --verbose "$OutApk"
-if ($LASTEXITCODE -ne 0) { throw "apksigner verify failed" }
-
-& "$BtDir\aapt2.exe" dump badging "$OutApk" | Select-Object -First 20
+$signer = "$Bt\lib\apksigner.jar"
+& "$Jbin\java.exe" -jar $signer sign --ks $Ks --ks-key-alias xgimi_dyn --ks-pass "file:$Pw" --out $OutApk "$B\aligned.apk"; Assert-Ok 'apksigner sign'
+& "$Jbin\java.exe" -jar $signer verify --print-certs $OutApk; Assert-Ok 'apksigner verify'
 Write-Host "BUILD SUCCESS: $OutApk"
