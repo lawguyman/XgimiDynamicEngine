@@ -31,11 +31,13 @@ public final class DynamicEngineUnitTests {
         testLutDiodeCurvesAndPqNits();
         testLutLowEndLiftSlider();
         testLutSdrDynamicGammaMode();
+        testLutManualInputKneeMode();
         testLutWhitePointRgbTrimAndInverse();
 
         testEngineBrightScene();
         testEngineDarkAndBimodalScenes();
         testEngineShotCutConfirmationVsFlash();
+        testTransitionSpeedModesAndAntiPump();
         testEngineHysteresisAntiPump();
         testEngineHdrDarkScene();
         testEngineChromaFogAntiPumpJndStaticHold();
@@ -275,13 +277,13 @@ public final class DynamicEngineUnitTests {
         s.sdrDimmingStrength = ConfigStore.STRENGTH_CINEMA;
         s.sdrLutCompensationEnabled = true;
         s.sdrHighlightKneePct = 75;
-        s.sdrShadowExpansion = ConfigStore.SHADOW_LOW;
+        s.sdrShadowExpansion = ConfigStore.SHADOW_OFF;
         s.sdrMaxLinearGain = 6.0f;
         s.hdrDimmingFloor = 25;
         s.hdrDimmingStrength = ConfigStore.STRENGTH_CINEMA;
         s.hdrLutCompensationEnabled = true;
         s.hdrHighlightKneePct = 75;
-        s.hdrShadowExpansion = ConfigStore.SHADOW_LOW;
+        s.hdrShadowExpansion = ConfigStore.SHADOW_OFF;
         s.hdrMaxLinearGain = 6.0f;
         s.fftbEnabled = true;
         return s;
@@ -326,14 +328,99 @@ public final class DynamicEngineUnitTests {
         check("after 1-frame flash, fastCutActive stays false", !rBack.fastCutActive);
         check("1-frame flash produces minimal laser drift", rBack.targetLaser - baseLaser < 250);
 
-        // True cut: frame 1 changes and frame 2 stays bright -> fastCutActive triggers & releases JND cap!
+        // True cut: frame 1 changes and frame 2 stays bright -> fastCutActive triggers with bounded ramp
         JointLaserGammaEngine.StepResult rCut1 = eng.step(flash, 1200L, false, 1000, cfg);
         FrameMetrics brightHold = makeMetrics(35.0, 80.0, 90.0, 98.0, 0.05, false);
         JointLaserGammaEngine.StepResult rCut2 = eng.step(brightHold, 1266L, false, 1000, cfg);
         JointLaserGammaEngine.StepResult rCut3 = eng.step(brightHold, 1332L, false, 1000, cfg);
         check("2-frame confirmed cut activates fastCutActive", !rCut1.fastCutActive && rCut2.fastCutActive);
-        check("confirmed bright cut ramps upward substantially",
-                rCut2.targetLaser > baseLaser + 140 && rCut3.targetLaser > baseLaser + 280);
+        check("confirmed bright cut ramps smoothly with bounded per-tick step",
+                rCut2.targetLaser > baseLaser + 30
+                        && rCut3.targetLaser > rCut2.targetLaser + 30
+                        && rCut2.targetLaser < baseLaser + 400);
+    }
+
+    private static void testTransitionSpeedModesAndAntiPump() {
+        check("ConfigStore.transitionSpeedLabel returns expected labels",
+                "Low (Smooth)".equals(ConfigStore.transitionSpeedLabel(ConfigStore.TRANSITION_LOW))
+                        && "Medium".equals(ConfigStore.transitionSpeedLabel(ConfigStore.TRANSITION_MEDIUM))
+                        && "High (Fast)".equals(ConfigStore.transitionSpeedLabel(ConfigStore.TRANSITION_HIGH)));
+
+        FrameMetrics dark = makeMetrics(0.8, 14.0, 20.0, 30.0, 0.92, false);
+        FrameMetrics brightCut = makeMetrics(35.0, 80.0, 90.0, 98.0, 0.05, true);
+        FrameMetrics brightHold = makeMetrics(35.0, 80.0, 90.0, 98.0, 0.05, false);
+        FrameMetrics darkCut = makeMetrics(0.8, 14.0, 20.0, 30.0, 0.92, true);
+
+        int[] modes = { ConfigStore.TRANSITION_LOW, ConfigStore.TRANSITION_MEDIUM, ConfigStore.TRANSITION_HIGH };
+        double[] upCaps = { 1.60, 3.00, 5.20 };
+        double[] dnCaps = { 1.10, 2.00, 3.40 };
+        int[] upAfter200 = new int[3];
+        int[] dnAfter200 = new int[3];
+        boolean capsRespected = true;
+
+        for (int i = 0; i < 3; i++) {
+            ConfigStore.Settings cfg = defaultCfg();
+            cfg.transitionSpeed = modes[i];
+            JointLaserGammaEngine eng = new JointLaserGammaEngine();
+            double prevOpt = eng.step(dark, 1000L, false, 1000, cfg).appliedOpticalRatio;
+            long t = 1040L;
+            prevOpt = eng.step(brightCut, t, false, 1000, cfg).appliedOpticalRatio;
+            // 5 ticks * 40ms = 200ms after cut confirms
+            int lastLaser = 0;
+            for (int k = 0; k < 5; k++) {
+                t += 40L;
+                JointLaserGammaEngine.StepResult r = eng.step(brightHold, t, false, 1000, cfg);
+                double stepLog = Math.log(Math.max(0.003, r.appliedOpticalRatio) / Math.max(0.003, prevOpt));
+                if (stepLog > upCaps[i] * 0.040 + 0.025) capsRespected = false;
+                prevOpt = r.appliedOpticalRatio;
+                lastLaser = r.targetLaser;
+            }
+            upAfter200[i] = lastLaser;
+
+            // Bright -> Dark confirmed cut
+            JointLaserGammaEngine engDn = new JointLaserGammaEngine();
+            prevOpt = engDn.step(brightHold, 1000L, false, 1000, cfg).appliedOpticalRatio;
+            t = 1040L;
+            prevOpt = engDn.step(darkCut, t, false, 1000, cfg).appliedOpticalRatio;
+            for (int k = 0; k < 5; k++) {
+                t += 40L;
+                JointLaserGammaEngine.StepResult r = engDn.step(dark, t, false, 1000, cfg);
+                double stepLog = Math.log(Math.max(0.003, prevOpt) / Math.max(0.003, r.appliedOpticalRatio));
+                if (stepLog > dnCaps[i] * 0.040 + 0.025) capsRespected = false;
+                prevOpt = r.appliedOpticalRatio;
+                lastLaser = r.targetLaser;
+            }
+            dnAfter200[i] = lastLaser;
+        }
+        check("Transition Speed Low < Medium < High on dark->bright cut",
+                upAfter200[0] < upAfter200[1] && upAfter200[1] < upAfter200[2]);
+        check("Transition Speed Low > Medium > High (slower drop) on bright->dark cut",
+                dnAfter200[0] > dnAfter200[1] && dnAfter200[1] > dnAfter200[2]);
+        check("All Transition Speed modes respect bounded per-tick log-slew caps", capsRespected);
+
+        // 3-frame median pre-filter suppresses a 1-frame non-cut spike on steady shot
+        ConfigStore.Settings medCfg = defaultCfg();
+        medCfg.transitionSpeed = ConfigStore.TRANSITION_MEDIUM;
+        JointLaserGammaEngine filtEng = new JointLaserGammaEngine();
+        FrameMetrics steady = makeMetrics(3.5, 28.0, 36.0, 48.0, 0.60, false);
+        int baseL = filtEng.step(steady, 1000L, false, 1000, medCfg).targetLaser;
+        filtEng.step(steady, 1040L, false, 1000, medCfg);
+        FrameMetrics spike = makeMetrics(22.0, 62.0, 74.0, 88.0, 0.15, false);
+        int afterSpike = filtEng.step(spike, 1080L, false, 1000, medCfg).targetLaser;
+        check("3-frame median pre-filter suppresses 1-frame non-cut bright spike", afterSpike == baseL);
+
+        // Direction-reversal hold suppresses brief reversal micro-pumping
+        JointLaserGammaEngine revEng = new JointLaserGammaEngine();
+        int r0 = revEng.step(steady, 1000L, false, 1000, medCfg).targetLaser;
+        FrameMetrics slightlyBrighter = makeMetrics(6.5, 36.0, 44.0, 56.0, 0.45, false);
+        revEng.step(slightlyBrighter, 1040L, false, 1000, medCfg);
+        revEng.step(slightlyBrighter, 1080L, false, 1000, medCfg);
+        int rUp = revEng.step(slightlyBrighter, 1120L, false, 1000, medCfg).targetLaser;
+        FrameMetrics slightDip = makeMetrics(3.0, 26.0, 34.0, 46.0, 0.62, false);
+        revEng.step(slightDip, 1160L, false, 1000, medCfg);
+        int rHold = revEng.step(slightDip, 1200L, false, 1000, medCfg).targetLaser;
+        check("direction-reversal hold suppresses brief reversal within hold window",
+                rUp > r0 && rHold >= rUp);
     }
 
     private static void testEngineHysteresisAntiPump() {
@@ -508,6 +595,40 @@ public final class DynamicEngineUnitTests {
                 ConfigStore.FFTB_FADE_FAST, 3, 3, 150);
         check("FFTB wakes on 1st non-blank frame at hwMin=3",
                 w.action == FftbEngine.ACTION_OPEN_LASER && w.fadeBacklight == 3);
+    }
+
+    private static void testLutManualInputKneeMode() {
+        // 1. SDR L=0.50 (s = 2^(1/2.2) ~= 1.370), manual input knee 0.50 -> effKnee ~= s * 0.50
+        DynamicLutSolver.Result sdr = DynamicLutSolver.solve(
+                0.50, true, 6.0, 0.75, ConfigStore.SHADOW_OFF, false,
+                0, ConfigStore.SDR_LUT_KNEE_COMP, ConfigStore.KNEE_MODE_MANUAL_INPUT, 0.50, 170);
+        double expectedS = Math.pow(2.0, 1.0 / DynamicLutSolver.PANEL_GAMMA);
+        check("Manual knee SDR sets effectiveKnee ~= s * xIn",
+                Math.abs(sdr.effectiveKnee - expectedS * 0.50) < 0.015
+                        && sdr.lut[0] == 0 && sdr.lut[255] == 4095);
+        boolean sdrMono = true;
+        for (int i = 1; i < 256; i++) if (sdr.lut[i] < sdr.lut[i - 1]) sdrMono = false;
+        check("Manual knee SDR LUT strictly monotonic", sdrMono);
+
+        // 2. Deep dim safety clamp: L=0.125 (G=6x), manual input 0.80 -> clamped <= 0.92
+        DynamicLutSolver.Result deep = DynamicLutSolver.solve(
+                0.125, true, 6.0, 0.75, ConfigStore.SHADOW_OFF, false,
+                0, ConfigStore.SDR_LUT_KNEE_COMP, ConfigStore.KNEE_MODE_MANUAL_INPUT, 0.80, 170);
+        check("Manual knee deep dim clamps effectiveKnee <= 0.92",
+                deep.effectiveKnee <= 0.9201 && deep.lut[0] == 0 && deep.lut[255] == 4095);
+
+        // 3. HDR10 PQ manual input knee 0.40 at 170 nits, L=0.25
+        DynamicLutSolver.Result hdr = DynamicLutSolver.solve(
+                0.25, true, 6.0, 0.75, ConfigStore.SHADOW_OFF, true,
+                0, ConfigStore.SDR_LUT_KNEE_COMP, ConfigStore.KNEE_MODE_MANUAL_INPUT, 0.40, 170);
+        double nits40 = Math.min(170.0, VssLumaCapture.pqCodeToNits(0.40));
+        double d40 = Math.pow(nits40 / 170.0, 1.0 / DynamicLutSolver.PANEL_GAMMA);
+        double expectedHdrK = Math.max(0.20, Math.min(0.92, hdr.codeScale * d40));
+        boolean hdrMono = true;
+        for (int i = 1; i < 256; i++) if (hdr.lut[i] < hdr.lut[i - 1]) hdrMono = false;
+        check("Manual knee HDR10 PQ matches s * dKnee (clamped) & monotonic",
+                Math.abs(hdr.effectiveKnee - expectedHdrK) < 0.015
+                        && hdrMono && hdr.lut[0] == 0 && hdr.lut[255] == 4095);
     }
 
     private static void testLutWhitePointRgbTrimAndInverse() {
@@ -739,6 +860,23 @@ public final class DynamicEngineUnitTests {
         vss2.analyzePostLutFrameForTest(buf, m, inv, false, 170);
         check("VSS post-LUT inverse de-comp lowers boosted luma cleanly",
                 !m.preLutCapture && m.meanLumaPct < 60.0);
+
+        // Split-screen waveform check: left half black (0), right half bright (220)
+        Arrays.fill(buf, (byte) 0);
+        for (int y = 0; y < 1080; y++) {
+            int rowBase = y * 1920 * 4;
+            for (int x = 960; x < 1920; x++) {
+                buf[rowBase + x * 4] = (byte) 220;
+                buf[rowBase + x * 4 + 1] = (byte) 220;
+                buf[rowBase + x * 4 + 2] = (byte) 220;
+            }
+        }
+        vss2.analyzeFrameForTest(buf, m, true, 14, true, 16, 2000, 26, 0, false, 170);
+        check("VSS 64x32 waveform maps left black & right bright columns accurately",
+                m.wfPeakRgb64[8] == 0
+                        && m.wfPeakRgb64[56] >= 200
+                        && m.wfDensity[8 * FrameMetrics.WF_BINS] > 0
+                        && m.wfDensity[56 * FrameMetrics.WF_BINS + (220 >> 3)] > 0);
     }
 
     private static void testFftbStaleFailsafe() {
@@ -867,10 +1005,34 @@ public final class DynamicEngineUnitTests {
                 String baseUrl = "http://127.0.0.1:" + server.getPort();
 
                 HttpResp html = httpCall(baseUrl, "GET", "/", null, null);
-                check("Web UI GET / returns 200 HTML with security headers & eotfCanvas",
+                check("Web UI GET / returns 200 HTML with 3 tabs (HDR10/SDR/Global), security headers & controls",
                         html.code == 200
                                 && html.body.contains("XGIMI Dynamic Engine")
                                 && html.body.contains("eotfCanvas")
+                                && html.body.contains("tabHdr")
+                                && html.body.contains("tabSdr")
+                                && html.body.contains("tabGlobal")
+                                && html.body.contains("profilePane")
+                                && html.body.contains("globalPane")
+                                && html.body.contains("transitionSpeed")
+                                && html.body.contains("opticalScatterGuardEnabled")
+                                && html.body.contains("fftbFadeMode")
+                                && html.body.contains("blockNativeDble")
+                                && !html.body.contains("ShadowExpansion")
+                                && !html.body.contains("profTag6")
+                                && html.body.contains("i<=5")
+                                && html.body.contains("eotfModeBar")
+                                && html.body.contains("sm_hist")
+                                && html.body.contains("sm_wave")
+                                && html.body.contains("setScopeMode('wave')")
+                                && html.body.contains("data-pset=\"KneeMode\"")
+                                && html.body.contains("kneeSlider")
+                                && html.body.contains("lblKnee")
+                                && html.body.contains("lblKneeInfo")
+                                && html.body.contains("resetKnee()")
+                                && !html.body.contains("nudgeProf('LowEndLutLiftPct'")
+                                && !html.body.contains("nudgeProf('HighlightKneePct'")
+                                && !html.body.contains("data-pset=\"HighlightKneePct\"")
                                 && "nosniff".equals(html.xContentType)
                                 && "DENY".equals(html.xFrame)
                                 && "no-store".equals(html.cacheControl));
@@ -879,10 +1041,10 @@ public final class DynamicEngineUnitTests {
                 check("Web UI unauth /api/status returns 401", unauth.code == 401);
 
                 HttpResp authPre = httpCall(baseUrl, "GET", "/api/auth", null, null);
-                check("Web UI /api/auth unauthenticated=false v1.5.1",
+                check("Web UI /api/auth unauthenticated=false v1.5.2",
                         authPre.code == 200
                                 && authPre.body.contains("\"authenticated\":false")
-                                && authPre.body.contains("\"version\":\"1.5.1\""));
+                                && authPre.body.contains("\"version\":\"1.5.2\""));
 
                 HttpResp loginOk = httpCall(baseUrl, "POST", "/api/login", "{\"pin\":\"482915\"}", null);
                 check("Web UI valid PIN login returns 200 + HttpOnly SameSite cookie",
@@ -898,16 +1060,21 @@ public final class DynamicEngineUnitTests {
                         statusOk.code == 200
                                 && statusOk.body.contains("\"laser\":310")
                                 && statusOk.body.contains("\"blockNativeDble\":true")
+                                && statusOk.body.contains("\"transitionSpeed\":1")
                                 && statusOk.body.contains("\"opticalScatterGuardEnabled\":false")
                                 && statusOk.body.contains("\"irisMode\":4")
                                 && statusOk.body.contains("\"sdrDimmingFloor\":25")
-                                && statusOk.body.contains("\"hdrDimmingFloor\":25"));
+                                && statusOk.body.contains("\"hdrDimmingFloor\":25")
+                                && statusOk.body.contains("\"sdrKneeMode\":0")
+                                && statusOk.body.contains("\"hdrKneeMode\":0"));
 
                 HttpResp teleOk = httpCall(baseUrl, "GET", "/api/telemetry", null, cookiePair);
                 check("Web UI /api/telemetry returns histograms, lutLow16, nativeDble, scatterNits & EOTF params",
                         teleOk.code == 200
                                 && teleOk.body.contains("\"lumaHist\":[0,0,420")
                                 && teleOk.body.contains("\"peakHist\":")
+                                && teleOk.body.contains("\"wf\":\"")
+                                && teleOk.body.contains("\"wfPeak\":[")
                                 && teleOk.body.contains("\"lutCurve\":[0,2048")
                                 && teleOk.body.contains("\"lutLow16\":")
                                 && teleOk.body.contains("\"baseCurve\":")
@@ -915,35 +1082,50 @@ public final class DynamicEngineUnitTests {
                                 && teleOk.body.contains("\"codeScale\":")
                                 && teleOk.body.contains("\"sdrLutMode\":")
                                 && teleOk.body.contains("\"knee\":75")
+                                && teleOk.body.contains("\"kneeMode\":0")
+                                && teleOk.body.contains("\"manualKnee\":50")
+                                && teleOk.body.contains("\"effKnee\":")
                                 && teleOk.body.contains("\"peakNits\":170")
                                 && teleOk.body.contains("\"nativeDble\":0")
                                 && teleOk.body.contains("\"dbleSuppressed\":2")
                                 && teleOk.body.contains("\"scatterNits\":"));
 
+                check("ConfigStore.snapKnee preserves continuous 55..90 values and clamps bounds",
+                        ConfigStore.snapKnee(72) == 72
+                                && ConfigStore.snapKnee(40) == 55
+                                && ConfigStore.snapKnee(99) == 90);
+
                 HttpResp cfgPatch = httpCall(baseUrl, "POST", "/api/config",
-                        "{\"enabled\":true,\"sdrDimmingFloor\":45,\"sdrDimmingStrength\":0,\"sdrHighlightKneePct\":65,"
+                        "{\"enabled\":true,\"sdrDimmingFloor\":45,\"sdrDimmingStrength\":0,\"sdrHighlightKneePct\":68,"
+                                + "\"sdrKneeMode\":1,\"sdrManualKneeInputPct\":55,"
                                 + "\"sdrLowEndLutLiftPct\":12,\"sdrLutMode\":1,\"hdrDimmingFloor\":15,\"hdrDimmingStrength\":2,"
-                                + "\"hdrHighlightKneePct\":85,\"hdrLowEndLutLiftPct\":-8,"
+                                + "\"hdrHighlightKneePct\":72,\"hdrKneeMode\":1,\"hdrManualKneeInputPct\":48,\"hdrLowEndLutLiftPct\":-8,"
                                 + "\"laserCurveMode\":2,\"measuredPeakNits\":220,"
                                 + "\"lowLaserRedTrimPct\":-4,\"bypass\":true,\"blockNativeDble\":false,"
+                                + "\"transitionSpeed\":0,"
                                 + "\"opticalScatterGuardEnabled\":true,\"irisMode\":5}",
                         cookiePair);
-                check("Web UI POST /api/config updates SDR/HDR10, blockNativeDble & optional Iris scatter guard",
+                check("Web UI POST /api/config updates SDR/HDR10, transitionSpeed, blockNativeDble & optional Iris scatter guard",
                         cfgPatch.code == 200
                                 && storeRef.get().enabled
+                                && storeRef.get().transitionSpeed == ConfigStore.TRANSITION_LOW
                                 && !storeRef.get().blockNativeDble
                                 && storeRef.get().opticalScatterGuardEnabled
                                 && storeRef.get().irisMode == ConfigStore.IRIS_DYNAMIC
                                 && storeRef.get().ansiContrastRatio == 750
                                 && storeRef.get().sdrDimmingFloor == 45
                                 && storeRef.get().sdrDimmingStrength == 0
-                                && storeRef.get().sdrHighlightKneePct == 65
+                                && storeRef.get().sdrHighlightKneePct == 68
+                                && storeRef.get().sdrKneeMode == ConfigStore.KNEE_MODE_MANUAL_INPUT
+                                && storeRef.get().sdrManualKneeInputPct == 55
                                 && storeRef.get().sdrLowEndLutLiftPct == 12
                                 && storeRef.get().sdrLutMode == ConfigStore.SDR_LUT_DYNAMIC_GAMMA
                                 && Math.abs(storeRef.get().sdrMaxLinearGain - 4.0f) < 0.01f
                                 && storeRef.get().hdrDimmingFloor == 15
                                 && storeRef.get().hdrDimmingStrength == 2
-                                && storeRef.get().hdrHighlightKneePct == 85
+                                && storeRef.get().hdrHighlightKneePct == 72
+                                && storeRef.get().hdrKneeMode == ConfigStore.KNEE_MODE_MANUAL_INPUT
+                                && storeRef.get().hdrManualKneeInputPct == 48
                                 && storeRef.get().hdrLowEndLutLiftPct == -8
                                 && Math.abs(storeRef.get().hdrMaxLinearGain - 8.0f) < 0.01f
                                 && storeRef.get().laserCurveMode == 2
