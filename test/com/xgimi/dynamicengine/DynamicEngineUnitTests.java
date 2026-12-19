@@ -48,6 +48,14 @@ public final class DynamicEngineUnitTests {
         testFftbGradualFadeDurations();
         testFftbStaticHoldExemption();
         testFftbStaleFailsafe();
+        testFftbBriefBlackAndAbort();
+        testStaticHoldWaitsForTarget();
+        testSubtitleCapEases();
+        testSignalState();
+        testSeparateSpeeds();
+        testAdvanceBetweenFrames();
+        testOutputPump();
+        testPresetsAndBackup();
 
         testVssCaptureInterleavedAndSubtitleUnmask();
         testWebControlServerAuthAndApi();
@@ -360,7 +368,7 @@ public final class DynamicEngineUnitTests {
 
         for (int i = 0; i < 3; i++) {
             ConfigStore.Settings cfg = defaultCfg();
-            cfg.transitionSpeed = modes[i];
+            cfg.brightenSpeed = cfg.dimSpeed = modes[i];
             JointLaserGammaEngine eng = new JointLaserGammaEngine();
             double prevOpt = eng.step(dark, 1000L, false, 1000, cfg).appliedOpticalRatio;
             long t = 1040L;
@@ -400,7 +408,7 @@ public final class DynamicEngineUnitTests {
 
         // 3-frame median pre-filter suppresses a 1-frame non-cut spike on steady shot
         ConfigStore.Settings medCfg = defaultCfg();
-        medCfg.transitionSpeed = ConfigStore.TRANSITION_MEDIUM;
+        medCfg.brightenSpeed = medCfg.dimSpeed = ConfigStore.TRANSITION_MEDIUM;
         JointLaserGammaEngine filtEng = new JointLaserGammaEngine();
         FrameMetrics steady = makeMetrics(3.5, 28.0, 36.0, 48.0, 0.60, false);
         int baseL = filtEng.step(steady, 1000L, false, 1000, medCfg).targetLaser;
@@ -894,6 +902,275 @@ public final class DynamicEngineUnitTests {
         check("FFTB stale frame >1.5s forces laser OPEN", fail == FftbEngine.ACTION_OPEN_LASER && !fftb.isLaserBlanked());
     }
 
+    private static FftbEngine.Step fftbTick(FftbEngine e, FrameMetrics m, long t, int cur) {
+        return e.evaluateWithFade(m, t, ConfigStore.FFTB_VIDEO_BLACK, 3, ConfigStore.FFTB_FADE_CINEMA, cur, 3, 500);
+    }
+
+    private static void testFftbBriefBlackAndAbort() {
+        FrameMetrics blank = new FrameMetrics();
+        blank.valid = true;
+        blank.pixelExact = true;
+        FrameMetrics scene = blank.copy();
+        scene.maxRgb = 200;
+        scene.pixelsAboveThreshold = 5000;
+        scene.fastVetoTriggered = true;
+
+        FftbEngine e = new FftbEngine();
+        fftbTick(e, scene, 0L, 500);
+        check("FFTB ignores a 2-frame black flash",
+                fftbTick(e, blank, 40L, 500).action == FftbEngine.ACTION_KEEP
+                        && fftbTick(e, blank, 80L, 500).action == FftbEngine.ACTION_KEEP
+                        && fftbTick(e, scene, 120L, 500).action == FftbEngine.ACTION_KEEP);
+
+        long t = 160L;
+        int cur = 500;
+        FftbEngine.Step s = null;
+        for (int i = 0; i < 8; i++, t += 40L) {
+            s = fftbTick(e, blank, t, cur);
+            if (s.action != FftbEngine.ACTION_KEEP) cur = s.fadeBacklight;
+        }
+        check("FFTB fades out on sustained black", s.state == FftbEngine.STATE_FADING_OUT && cur < 500);
+        double prevScale = s.fadeCompScale;
+        int prevBl = cur;
+        boolean neverDrops = true;
+        for (int i = 0; i < 20 && e.isOwningLaser(); i++, t += 40L) {
+            // One more black frame mid fade-in must not disturb the fade either
+            s = fftbTick(e, i == 4 ? blank : scene, t, prevBl);
+            if (s.fadeCompScale < prevScale - 1e-9 || s.fadeBacklight < prevBl) neverDrops = false;
+            prevScale = s.fadeCompScale;
+            prevBl = s.fadeBacklight;
+        }
+        check("Aborted FFTB fade only ever brightens back to target",
+                neverDrops && !e.isOwningLaser() && prevBl == 500 && prevScale == 1.0);
+    }
+
+    private static void testStaticHoldWaitsForTarget() {
+        JointLaserGammaEngine eng = new JointLaserGammaEngine();
+        ConfigStore.Settings cfg = defaultCfg();
+        eng.step(makeMetrics(32.0, 72.0, 84.0, 96.0, 0.05, false), 1000L, false, 1000, cfg);
+        FrameMetrics still = makeMetrics(0.8, 14.0, 20.0, 30.0, 0.92, true);
+        JointLaserGammaEngine.StepResult r = eng.step(still, 1040L, false, 1000, cfg);
+        still.shotCutDetected = false;
+        for (long t = 1080L; t <= 31_000L; t += 40L) r = eng.step(still, t, false, 1000, cfg);
+        check("Still image after a cut reaches its target before Static UI Hold freezes it",
+                r.staticUiHold && Math.abs(r.appliedOpticalRatio / r.targetOpticalRatio - 1.0) < 0.10);
+    }
+
+    private static void testSubtitleCapEases() {
+        JointLaserGammaEngine eng = new JointLaserGammaEngine();
+        ConfigStore.Settings cfg = defaultCfg();
+        FrameMetrics none = makeMetrics(0.05, 3.0, 3.5, 4.0, 1.0, false);
+        none.sceneDiffPct = 0.5;
+        none.maxRgb = 60;
+        FrameMetrics sub = none.copy();
+        sub.maxRgb = 235;
+        long t = 1000L;
+        double prev = eng.step(none, t, false, 1000, cfg).lutResult.linearGain;
+        check("Near-black scene starts at full 6x gain", prev > 5.9);
+        boolean smooth = true;
+        double afterSub = 0.0;
+        for (int i = 0; i < 100; i++) {
+            t += 40L;
+            double g = eng.step(i < 25 ? sub : none, t, false, 1000, cfg).lutResult.linearGain;
+            if (Math.abs(Math.log(g / prev)) > 0.08) smooth = false;
+            if (i == 24) afterSub = g;
+            prev = g;
+        }
+        check("Subtitle gain cap eases in and out (< 8% per frame)", smooth);
+        check("Subtitle gain cap still reaches 3x and fully releases", afterSub < 3.01 && prev > 5.9);
+    }
+
+    private static void testSignalState() {
+        SignalState s = new SignalState(true);
+        check("One wrong or failed HDR read does not switch profiles",
+                s.update(SignalState.SDR) && s.isPending() && s.update(SignalState.HDR) && !s.isPending()
+                        && s.update(SignalState.UNKNOWN) && s.update(SignalState.UNKNOWN));
+        s.update(SignalState.SDR);
+        check("Two matching reads switch profiles", !s.update(SignalState.SDR));
+        SignalState lost = new SignalState(true);
+        boolean hdr = true;
+        for (int i = 0; i < 10; i++) hdr = lost.update(SignalState.UNKNOWN);
+        check("Persistent read failure falls back to SDR", !hdr);
+
+        check("Engine's own dimmed level never becomes the ceiling",
+                SignalState.ceilingAfterSwitch(new int[] {300, 1000, 10}, 1000, 2, 2, 10, 300, 1000) == 1000);
+        check("A level set by the firmware is used as the ceiling",
+                SignalState.ceilingAfterSwitch(new int[] {700, 1000, 7}, 1000, 2, 2, 10, 300, 1000) == 700);
+        check("Changed brightness step is used when the level is only ours",
+                SignalState.ceilingAfterSwitch(new int[] {300, 1000, 6}, 1000, 2, 2, 10, 300, 1000) == 600);
+        check("Unreadable level keeps the previous ceiling",
+                SignalState.ceilingAfterSwitch(null, 1000, 2, 2, 10, 300, 800) == 800);
+    }
+
+    /** Ticks (40 ms each) until the laser is within 5% of its target, without a detected cut. */
+    private static int settleTicks(FrameMetrics from, FrameMetrics to, int brighten, int dim) {
+        ConfigStore.Settings cfg = defaultCfg();
+        cfg.brightenSpeed = brighten;
+        cfg.dimSpeed = dim;
+        JointLaserGammaEngine eng = new JointLaserGammaEngine();
+        long t = 1000L;
+        eng.step(from, t, false, 1000, cfg);
+        for (int i = 1; i < 1000; i++) {
+            t += 40L;
+            JointLaserGammaEngine.StepResult r = eng.step(to, t, false, 1000, cfg);
+            if (Math.abs(r.appliedOpticalRatio / r.targetOpticalRatio - 1.0) < 0.05) return i;
+        }
+        return 1000;
+    }
+
+    private static void testSeparateSpeeds() {
+        FrameMetrics dark = makeMetrics(0.8, 14.0, 20.0, 30.0, 0.92, false);
+        FrameMetrics bright = makeMetrics(35.0, 80.0, 90.0, 98.0, 0.05, false);
+        dark.sceneDiffPct = bright.sceneDiffPct = 0.5;
+        int lo = ConfigStore.TRANSITION_LOW, hi = ConfigStore.TRANSITION_HIGH;
+        int upFast = settleTicks(dark, bright, hi, lo);
+        int downSlow = settleTicks(bright, dark, hi, lo);
+        check("Brighten speed only affects brightening",
+                upFast == settleTicks(dark, bright, hi, hi) && upFast < settleTicks(dark, bright, lo, lo));
+        check("Dim speed only affects dimming",
+                downSlow == settleTicks(bright, dark, lo, lo) && downSlow > settleTicks(bright, dark, hi, hi));
+    }
+
+    private static void testAdvanceBetweenFrames() {
+        ConfigStore.Settings cfg = defaultCfg();
+        FrameMetrics dark = makeMetrics(0.8, 14.0, 20.0, 30.0, 0.92, false);
+        FrameMetrics bright = makeMetrics(35.0, 80.0, 90.0, 98.0, 0.05, false);
+        dark.sceneDiffPct = bright.sceneDiffPct = 0.5;
+
+        // 80 ms frames with and without an in-between step must follow the same ramp
+        JointLaserGammaEngine plain = new JointLaserGammaEngine();
+        JointLaserGammaEngine filled = new JointLaserGammaEngine();
+        plain.step(dark, 1000L, false, 1000, cfg);
+        filled.step(dark, 1000L, false, 1000, cfg);
+        boolean close = true;
+        boolean monotonic = true;
+        int biggestPlain = 0, biggestFilled = 0, prevP = -1, prevF = -1;
+        for (long t = 1080L; t <= 5000L; t += 80L) {
+            int p = plain.step(bright, t, false, 1000, cfg).targetLaser;
+            int f = filled.step(bright, t, false, 1000, cfg).targetLaser;
+            JointLaserGammaEngine.StepResult mid = filled.advance(t + 40L);
+            int m = (mid != null) ? mid.targetLaser : f;
+            if (prevP >= 0) {
+                biggestPlain = Math.max(biggestPlain, p - prevP);
+                biggestFilled = Math.max(biggestFilled, Math.max(f - prevF, m - f));
+                if (f < prevF || m < f) monotonic = false;
+            }
+            if (Math.abs(f - p) > 0.05 * p + 2) close = false;
+            prevP = p;
+            prevF = m;
+        }
+        check("In-between steps follow the same ramp", close && monotonic);
+        check("In-between steps roughly halve the largest laser step", biggestFilled <= 0.65 * biggestPlain);
+        int extra = 0;
+        while (extra < 200 && filled.advance(5100L + extra * 40L) != null) extra++;
+        check("In-between work stops once settled", extra < 200 && filled.advance(60_000L) == null);
+
+        // A one-frame flash is still ignored: an unconfirmed cut never advances
+        JointLaserGammaEngine flash = new JointLaserGammaEngine();
+        flash.step(dark, 1000L, false, 1000, cfg);
+        FrameMetrics cut = makeMetrics(35.0, 80.0, 90.0, 98.0, 0.05, true);
+        flash.step(cut, 1080L, false, 1000, cfg);
+        check("Unconfirmed cut waits for the next real frame", flash.advance(1120L) == null);
+        // Out-of-order timestamps must not add movement
+        int before = filled.step(bright, 70_000L, false, 1000, cfg).targetLaser;
+        check("Older timestamp causes no jump",
+                Math.abs(filled.step(dark, 69_990L, false, 1000, cfg).targetLaser - before) <= 1);
+    }
+
+    private static void testOutputPump() {
+        try {
+            final List<Integer> written = java.util.Collections.synchronizedList(new java.util.ArrayList<Integer>());
+            final java.util.concurrent.Semaphore started = new java.util.concurrent.Semaphore(0);
+            final java.util.concurrent.Semaphore release = new java.util.concurrent.Semaphore(0);
+            OutputPump pump = new OutputPump(f -> {
+                started.release();
+                release.acquireUninterruptibly();
+                written.add(f.laser);
+            }, last -> null);
+            pump.start();
+            pump.submit(new OutputPump.Frame(null, 1, false, null, false));
+            started.acquire();
+            for (int i = 2; i <= 5; i++) pump.submit(new OutputPump.Frame(null, i, false, null, false));
+            release.release();
+            started.acquire();
+            check("Output skips stale frames and writes the newest", written.equals(Arrays.asList(1)));
+            pump.submit(new OutputPump.Frame(null, 6, false, null, false)); // queued behind the write of 5
+            Thread ex = new Thread(() -> pump.runExclusive(() -> written.add(100)));
+            ex.start();
+            while (ex.getState() != Thread.State.BLOCKED) Thread.sleep(1L);
+            release.release();
+            ex.join(3000L);
+            check("Exclusive action waits for the write in progress and drops queued frames",
+                    written.equals(Arrays.asList(1, 5, 100)));
+            release.release(100);
+            pump.close();
+            pump.submit(new OutputPump.Frame(null, 7, false, null, false));
+            pump.runExclusive(() -> written.add(200));
+            check("Nothing is written after close", written.equals(Arrays.asList(1, 5, 100)));
+
+            final java.util.concurrent.CountDownLatch steps = new java.util.concurrent.CountDownLatch(4);
+            final int[] left = { 3 };
+            OutputPump ramp = new OutputPump(f -> steps.countDown(),
+                    last -> left[0]-- > 0 ? new OutputPump.Frame(null, 1, false, null, true) : null);
+            ramp.start();
+            ramp.submit(new OutputPump.Frame(null, 1, false, null, true));
+            check("Ramp continues between frames", steps.await(3, java.util.concurrent.TimeUnit.SECONDS));
+            ramp.close();
+
+            final java.util.concurrent.CountDownLatch hit = new java.util.concurrent.CountDownLatch(1);
+            OutputPump bad = new OutputPump(f -> { hit.countDown(); throw new IllegalStateException("boom"); }, last -> null);
+            bad.start();
+            bad.submit(new OutputPump.Frame(null, 1, false, null, false));
+            hit.await();
+            boolean surfaced = false;
+            for (int i = 0; i < 3000 && !surfaced; i++) {
+                try { bad.throwIfFailed(); Thread.sleep(1L); } catch (IllegalStateException e) { surfaced = true; }
+            }
+            check("Output failure reaches the control loop", surfaced);
+            bad.close();
+        } catch (InterruptedException e) {
+            check("Output pump test interrupted", false);
+        }
+    }
+
+    private static void testPresetsAndBackup() {
+        ConfigStore.Settings mine = new ConfigStore.Settings();
+        mine.hdrLowEndLutLiftPct = -17;
+        mine.hdrDimmingStrength = ConfigStore.STRENGTH_DEEP;
+        mine.hdrMaxLinearGain = 8.0f;
+        PresetBook book = PresetBook.starter(mine);
+        check("Starter presets include the current tuning", "My Settings".equals(book.activeName(mine)));
+
+        ConfigStore.Settings tweaked = mine.copy();
+        tweaked.sdrLowEndLutLiftPct = -6;
+        ConfigStore.Settings sports = book.apply("Sports", tweaked);
+        ConfigStore.Settings back = book.apply(PresetBook.UNSAVED, sports);
+        check("Applying a preset keeps unsaved changes recoverable",
+                "Sports".equals(book.activeName(sports)) && back.sdrLowEndLutLiftPct == -6
+                        && back.hdrLowEndLutLiftPct == -17 && back.hdrMaxLinearGain == 8.0f);
+
+        ConfigStore.Settings cur = mine;
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (int i = 0; i < book.names().size(); i++) {
+            String n = book.nextName(cur);
+            seen.add(n);
+            cur = book.apply(n, cur);
+        }
+        check("Next-preset button reaches every preset", seen.size() == book.names().size());
+
+        check("Preset names are validated", book.save("  ", mine) != null && book.save("a\nb", mine) != null
+                && book.save("1234567890123456789012345", mine) != null && book.save("movie", mine) == null);
+        String limit = null;
+        for (int i = 0; i < 20 && limit == null; i++) limit = book.save("p" + i, mine);
+        check("Preset count is limited but replacing still works", limit != null && book.save("Movie", mine) == null
+                && book.names().contains("Movie") && !book.names().contains("movie"));
+
+        SettingsCodec.Backup b = SettingsCodec.importBackup(
+                SettingsCodec.exportBackup(tweaked, book), new ConfigStore.Settings());
+        check("Backup round trip keeps every setting and preset",
+                SettingsCodec.exportBackup(b.settings, b.presets).equals(SettingsCodec.exportBackup(tweaked, book)));
+    }
+
     private static final class HttpResp {
         int code;
         String body;
@@ -972,6 +1249,7 @@ public final class DynamicEngineUnitTests {
             snap.lutCurve65[0] = 0;
             snap.lutCurve65[64] = 4095;
             final AtomicBoolean bypassRef = new AtomicBoolean(false);
+            final AtomicReference<PresetBook> bookRef = new AtomicReference<>(PresetBook.starter(s0));
 
             WebControlServer server = new WebControlServer(0, new WebControlServer.Backend() {
                 @Override
@@ -999,6 +1277,16 @@ public final class DynamicEngineUnitTests {
                     bypassRef.set(bypass);
                     snap.bypassActive = bypass;
                 }
+
+                @Override
+                public PresetBook getPresets() {
+                    return PresetBook.parse(bookRef.get().toJson());
+                }
+
+                @Override
+                public void updatePresets(PresetBook book) {
+                    bookRef.set(book);
+                }
             });
             server.start();
             try {
@@ -1014,7 +1302,9 @@ public final class DynamicEngineUnitTests {
                                 && html.body.contains("tabGlobal")
                                 && html.body.contains("profilePane")
                                 && html.body.contains("globalPane")
-                                && html.body.contains("transitionSpeed")
+                                && html.body.contains("brightenSpeed")
+                                && html.body.contains("dimSpeed")
+                                && html.body.contains("presetRow")
                                 && html.body.contains("opticalScatterGuardEnabled")
                                 && html.body.contains("fftbFadeMode")
                                 && html.body.contains("blockNativeDble")
@@ -1041,10 +1331,10 @@ public final class DynamicEngineUnitTests {
                 check("Web UI unauth /api/status returns 401", unauth.code == 401);
 
                 HttpResp authPre = httpCall(baseUrl, "GET", "/api/auth", null, null);
-                check("Web UI /api/auth unauthenticated=false v1.5.2",
+                check("Web UI /api/auth unauthenticated=false v1.6.0",
                         authPre.code == 200
                                 && authPre.body.contains("\"authenticated\":false")
-                                && authPre.body.contains("\"version\":\"1.5.2\""));
+                                && authPre.body.contains("\"version\":\"1.6.0\""));
 
                 HttpResp loginOk = httpCall(baseUrl, "POST", "/api/login", "{\"pin\":\"482915\"}", null);
                 check("Web UI valid PIN login returns 200 + HttpOnly SameSite cookie",
@@ -1060,7 +1350,7 @@ public final class DynamicEngineUnitTests {
                         statusOk.code == 200
                                 && statusOk.body.contains("\"laser\":310")
                                 && statusOk.body.contains("\"blockNativeDble\":true")
-                                && statusOk.body.contains("\"transitionSpeed\":1")
+                                && statusOk.body.contains("\"brightenSpeed\":1,\"dimSpeed\":1")
                                 && statusOk.body.contains("\"opticalScatterGuardEnabled\":false")
                                 && statusOk.body.contains("\"irisMode\":4")
                                 && statusOk.body.contains("\"sdrDimmingFloor\":25")
@@ -1108,7 +1398,8 @@ public final class DynamicEngineUnitTests {
                 check("Web UI POST /api/config updates SDR/HDR10, transitionSpeed, blockNativeDble & optional Iris scatter guard",
                         cfgPatch.code == 200
                                 && storeRef.get().enabled
-                                && storeRef.get().transitionSpeed == ConfigStore.TRANSITION_LOW
+                                && storeRef.get().brightenSpeed == ConfigStore.TRANSITION_LOW
+                                && storeRef.get().dimSpeed == ConfigStore.TRANSITION_LOW
                                 && !storeRef.get().blockNativeDble
                                 && storeRef.get().opticalScatterGuardEnabled
                                 && storeRef.get().irisMode == ConfigStore.IRIS_DYNAMIC
@@ -1137,6 +1428,38 @@ public final class DynamicEngineUnitTests {
                         "{\"blockNativeDble\":true}", cookiePair);
                 check("Web UI POST /api/config re-enables blockNativeDble=true",
                         cfgReenableDble.code == 200 && storeRef.get().blockNativeDble);
+
+                // Presets and backup
+                check("Web UI presets and backup need a login",
+                        httpCall(baseUrl, "GET", "/api/presets", null, null).code == 401
+                                && httpCall(baseUrl, "POST", "/api/presets", "{}", null).code == 401
+                                && httpCall(baseUrl, "GET", "/api/backup", null, null).code == 401
+                                && httpCall(baseUrl, "POST", "/api/backup", "{}", null).code == 401);
+                HttpResp saved = httpCall(baseUrl, "POST", "/api/presets",
+                        "{\"action\":\"save\",\"name\":\"Movie \\\"Night\\\"\"}", cookiePair);
+                HttpResp backup = httpCall(baseUrl, "GET", "/api/backup", null, cookiePair);
+                HttpResp sports = httpCall(baseUrl, "POST", "/api/presets",
+                        "{\"action\":\"apply\",\"name\":\"Sports\"}", cookiePair);
+                check("Web UI saves and applies presets without touching calibration or engine state",
+                        saved.code == 200 && saved.body.contains("\"active\":\"Movie \\\"Night\\\"\"")
+                                && sports.code == 200 && sports.body.contains("\"active\":\"Sports\"")
+                                && storeRef.get().brightenSpeed == ConfigStore.TRANSITION_HIGH
+                                && storeRef.get().enabled
+                                && storeRef.get().measuredPeakNits == 220
+                                && storeRef.get().lowLaserRedTrimPct == -4);
+                check("Backup never contains the PIN",
+                        backup.code == 200 && !backup.body.contains("482915") && !backup.body.toLowerCase().contains("pin"));
+                httpCall(baseUrl, "POST", "/api/presets", "{\"action\":\"delete\",\"name\":\"Daytime\"}", cookiePair);
+                boolean deleted = !bookRef.get().contains("Daytime");
+                HttpResp junk = httpCall(baseUrl, "POST", "/api/backup", "{\"sdrDimmingFloor\":99}", cookiePair);
+                boolean untouched = storeRef.get().sdrDimmingFloor != 99;
+                HttpResp restored = httpCall(baseUrl, "POST", "/api/backup", backup.body, cookiePair);
+                check("Backup restores settings and presets; other files are rejected unchanged",
+                        deleted && junk.code == 400 && untouched && restored.code == 200
+                                && storeRef.get().sdrDimmingFloor == 45
+                                && storeRef.get().brightenSpeed == ConfigStore.TRANSITION_LOW
+                                && "482915".equals(storeRef.get().webUiPin)
+                                && bookRef.get().contains("Daytime") && bookRef.get().contains("Movie \"Night\""));
 
                 // PIN rotation invalidates active sessions immediately
                 storeRef.get().webUiPin = "990011";
