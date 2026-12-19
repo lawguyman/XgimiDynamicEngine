@@ -168,6 +168,27 @@ public final class DynamicLutSolver {
             int lowEndLutLiftPct,
             int sdrLutMode
     ) {
+        return solve(opticalLevelL, compEnabled, maxLinearGain, kneeNorm, shadowExpand,
+                isHdr, lowEndLutLiftPct, sdrLutMode, ConfigStore.KNEE_MODE_ADAPTIVE, 0.50, 170);
+    }
+
+    /**
+     * Solves the exact 256-point 12-bit LUT supporting both Adaptive (LUT-headroom) knee
+     * and Manual (input-space X-axis %) knee with automatic deep-dim safety clamping.
+     */
+    public static Result solve(
+            double opticalLevelL,
+            boolean compEnabled,
+            double maxLinearGain,
+            double kneeNorm,
+            int shadowExpand,
+            boolean isHdr,
+            int lowEndLutLiftPct,
+            int sdrLutMode,
+            int kneeMode,
+            double manualKneeInputNorm,
+            int measuredPeakNits
+    ) {
         double safeL = clamp(opticalLevelL, 0.003, 1.0);
         double safeMaxGain = clamp(maxLinearGain, 1.0, 12.0);
         double knee = clamp(kneeNorm, 0.50, 0.92);
@@ -185,6 +206,18 @@ public final class DynamicLutSolver {
 
         boolean useDynGamma = !isHdr && sdrLutMode == ConfigStore.SDR_LUT_DYNAMIC_GAMMA;
         double s = useDynGamma ? 1.0 : Math.pow(linearGain, 1.0 / PANEL_GAMMA);
+        if (!useDynGamma && s > 1.0005 && kneeMode == ConfigStore.KNEE_MODE_MANUAL_INPUT) {
+            double xIn = clamp(manualKneeInputNorm, 0.25, 0.85);
+            double dKnee;
+            if (!isHdr) {
+                dKnee = xIn;
+            } else {
+                double peak = Math.max(50.0, (double) measuredPeakNits);
+                double nitsAtX = Math.min(peak, VssLumaCapture.pqCodeToNits(xIn));
+                dKnee = Math.pow(clamp(nitsAtX / peak, 0.0, 1.0), 1.0 / PANEL_GAMMA);
+            }
+            knee = clamp(s * dKnee, 0.20, 0.92);
+        }
         double dynGamma = useDynGamma
                 ? clamp(PANEL_GAMMA - Math.log(linearGain) / Math.log(1.0 / 0.18), 1.45, PANEL_GAMMA)
                 : PANEL_GAMMA;

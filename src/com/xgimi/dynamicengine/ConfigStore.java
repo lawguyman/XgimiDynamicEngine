@@ -61,6 +61,11 @@ public final class ConfigStore {
     public static final int LASER_CURVE_SOFT_DIODE = 1;
     public static final int LASER_CURVE_DEEP_DIODE = 2;
 
+    // Transition speed presets (anti-flicker / anti-pumping)
+    public static final int TRANSITION_LOW = 0;
+    public static final int TRANSITION_MEDIUM = 1;
+    public static final int TRANSITION_HIGH = 2;
+
     // Low-laser per-channel RGB trim weighting modes (<250/1000)
     public static final int TRIM_MODE_UNIFORM = 0;
     public static final int TRIM_MODE_SHADOW_BIAS = 1;
@@ -69,9 +74,17 @@ public final class ConfigStore {
     public static final int SDR_LUT_KNEE_COMP = 0;
     public static final int SDR_LUT_DYNAMIC_GAMMA = 1;
 
-    // Bounds for v1.3.0 controls
+    // Highlight knee mode
+    public static final int KNEE_MODE_ADAPTIVE = 0;
+    public static final int KNEE_MODE_MANUAL_INPUT = 1;
+
+    // Bounds for v1.3.0 / v1.5.2 controls
     public static final int LOW_END_LUT_MIN = -20;
     public static final int LOW_END_LUT_MAX = 20;
+    public static final int KNEE_MIN = 55;
+    public static final int KNEE_MAX = 90;
+    public static final int MANUAL_KNEE_MIN = 25;
+    public static final int MANUAL_KNEE_MAX = 85;
     public static final int PEAK_NITS_MIN = 50;
     public static final int PEAK_NITS_MAX = 500;
     public static final int RGB_TRIM_MIN = -10;
@@ -96,6 +109,8 @@ public final class ConfigStore {
     private static final String KEY_SDR_DIMMING_STRENGTH = "sdr_dimming_strength";
     private static final String KEY_SDR_LUT_COMP_ENABLED = "sdr_lut_comp_enabled";
     private static final String KEY_SDR_HIGHLIGHT_KNEE_PCT = "sdr_highlight_knee_pct";
+    private static final String KEY_SDR_KNEE_MODE = "sdr_knee_mode";
+    private static final String KEY_SDR_MANUAL_KNEE_INPUT = "sdr_manual_knee_input_pct";
     private static final String KEY_SDR_SHADOW_EXPANSION = "sdr_shadow_expansion";
     private static final String KEY_SDR_MAX_LINEAR_GAIN = "sdr_max_linear_gain";
     private static final String KEY_SDR_LOW_END_LUT_LIFT = "sdr_low_end_lut_lift_pct";
@@ -106,6 +121,8 @@ public final class ConfigStore {
     private static final String KEY_HDR_DIMMING_STRENGTH = "hdr_dimming_strength";
     private static final String KEY_HDR_LUT_COMP_ENABLED = "hdr_lut_comp_enabled";
     private static final String KEY_HDR_HIGHLIGHT_KNEE_PCT = "hdr_highlight_knee_pct";
+    private static final String KEY_HDR_KNEE_MODE = "hdr_knee_mode";
+    private static final String KEY_HDR_MANUAL_KNEE_INPUT = "hdr_manual_knee_input_pct";
     private static final String KEY_HDR_SHADOW_EXPANSION = "hdr_shadow_expansion";
     private static final String KEY_HDR_MAX_LINEAR_GAIN = "hdr_max_linear_gain";
     private static final String KEY_HDR_LOW_END_LUT_LIFT = "hdr_low_end_lut_lift_pct";
@@ -119,6 +136,7 @@ public final class ConfigStore {
     private static final String KEY_WEB_UI_PORT = "web_ui_port";
     private static final String KEY_WEB_UI_PIN = "web_ui_pin";
     private static final String KEY_LASER_CURVE_MODE = "laser_curve_mode";
+    private static final String KEY_TRANSITION_SPEED = "transition_speed";
     private static final String KEY_MEASURED_PEAK_NITS = "measured_peak_nits";
     private static final String KEY_RGB_TRIM_MODE = "rgb_trim_mode";
     private static final String KEY_LOW_LASER_RED_TRIM = "low_laser_red_trim_pct";
@@ -143,8 +161,10 @@ public final class ConfigStore {
         public int sdrDimmingFloor = 25;         // 3..300 (out of 1000)
         public int sdrDimmingStrength = STRENGTH_CINEMA;
         public boolean sdrLutCompensationEnabled = true;
-        public int sdrHighlightKneePct = 75;     // 65, 75, or 85
-        public int sdrShadowExpansion = SHADOW_LOW;
+        public int sdrHighlightKneePct = 75;     // 55..90 (adaptive headroom)
+        public int sdrKneeMode = KNEE_MODE_ADAPTIVE;
+        public int sdrManualKneeInputPct = 50;   // 25..85 (input-space X-axis %)
+        public int sdrShadowExpansion = SHADOW_OFF;
         public float sdrMaxLinearGain = 6.0f;    // 2.0..8.0
         public int sdrLowEndLutLiftPct = 0;      // -20..+20
         public int sdrLutMode = SDR_LUT_KNEE_COMP; // 0 = Gain + Knee, 1 = Dynamic Gamma
@@ -153,8 +173,10 @@ public final class ConfigStore {
         public int hdrDimmingFloor = 25;         // 3..300 (out of 1000)
         public int hdrDimmingStrength = STRENGTH_CINEMA;
         public boolean hdrLutCompensationEnabled = true;
-        public int hdrHighlightKneePct = 75;     // 65, 75, or 85
-        public int hdrShadowExpansion = SHADOW_LOW;
+        public int hdrHighlightKneePct = 75;     // 55..90 (adaptive headroom)
+        public int hdrKneeMode = KNEE_MODE_ADAPTIVE;
+        public int hdrManualKneeInputPct = 50;   // 25..85 (input-space X-axis %)
+        public int hdrShadowExpansion = SHADOW_OFF;
         public float hdrMaxLinearGain = 6.0f;    // 2.0..8.0
         public int hdrLowEndLutLiftPct = 0;      // -20..+20
         public int measuredPeakNits = 170;       // 50..500 (HDR10 PQ reference)
@@ -169,6 +191,7 @@ public final class ConfigStore {
         public int webUiPort = DEFAULT_WEB_UI_PORT;
         public String webUiPin = "";
         public int laserCurveMode = LASER_CURVE_SOFT_DIODE;
+        public int transitionSpeed = TRANSITION_MEDIUM;
         public int rgbTrimMode = TRIM_MODE_SHADOW_BIAS;
         public int lowLaserRedTrimPct = 0;       // -10..+10
         public int lowLaserGreenTrimPct = 0;     // -10..+10
@@ -195,6 +218,10 @@ public final class ConfigStore {
         public int highlightKneePct(boolean isHdr) {
             return isHdr ? hdrHighlightKneePct : sdrHighlightKneePct;
         }
+        public int kneeMode(boolean isHdr) { return isHdr ? hdrKneeMode : sdrKneeMode; }
+        public int manualKneeInputPct(boolean isHdr) {
+            return isHdr ? hdrManualKneeInputPct : sdrManualKneeInputPct;
+        }
         public int shadowExpansion(boolean isHdr) { return isHdr ? hdrShadowExpansion : sdrShadowExpansion; }
         public float maxLinearGain(boolean isHdr) { return isHdr ? hdrMaxLinearGain : sdrMaxLinearGain; }
         public int lowEndLutLiftPct(boolean isHdr) {
@@ -208,6 +235,8 @@ public final class ConfigStore {
             s.sdrDimmingStrength = sdrDimmingStrength;
             s.sdrLutCompensationEnabled = sdrLutCompensationEnabled;
             s.sdrHighlightKneePct = sdrHighlightKneePct;
+            s.sdrKneeMode = sdrKneeMode;
+            s.sdrManualKneeInputPct = sdrManualKneeInputPct;
             s.sdrShadowExpansion = sdrShadowExpansion;
             s.sdrMaxLinearGain = sdrMaxLinearGain;
             s.sdrLowEndLutLiftPct = sdrLowEndLutLiftPct;
@@ -216,6 +245,8 @@ public final class ConfigStore {
             s.hdrDimmingStrength = hdrDimmingStrength;
             s.hdrLutCompensationEnabled = hdrLutCompensationEnabled;
             s.hdrHighlightKneePct = hdrHighlightKneePct;
+            s.hdrKneeMode = hdrKneeMode;
+            s.hdrManualKneeInputPct = hdrManualKneeInputPct;
             s.hdrShadowExpansion = hdrShadowExpansion;
             s.hdrMaxLinearGain = hdrMaxLinearGain;
             s.hdrLowEndLutLiftPct = hdrLowEndLutLiftPct;
@@ -229,6 +260,7 @@ public final class ConfigStore {
             s.webUiPort = webUiPort;
             s.webUiPin = webUiPin;
             s.laserCurveMode = laserCurveMode;
+            s.transitionSpeed = transitionSpeed;
             s.rgbTrimMode = rgbTrimMode;
             s.lowLaserRedTrimPct = lowLaserRedTrimPct;
             s.lowLaserGreenTrimPct = lowLaserGreenTrimPct;
@@ -258,8 +290,6 @@ public final class ConfigStore {
                 STRENGTH_SUBTLE, STRENGTH_DEEP);
         boolean legLutComp = prefs.getBoolean(KEY_LUT_COMP_ENABLED, true);
         int legKnee = snapKnee(prefs.getInt(KEY_HIGHLIGHT_KNEE_PCT, 75));
-        int legShadow = clamp(prefs.getInt(KEY_SHADOW_EXPANSION, SHADOW_LOW),
-                SHADOW_OFF, SHADOW_HIGH);
         float legMaxGain = clampFloat(prefs.getFloat(KEY_MAX_LINEAR_GAIN, 6.0f), 2.0f, 8.0f);
         int legLowEnd = clamp(prefs.getInt(KEY_LOW_END_LUT_LIFT, 0),
                 LOW_END_LUT_MIN, LOW_END_LUT_MAX);
@@ -269,8 +299,10 @@ public final class ConfigStore {
                 STRENGTH_SUBTLE, STRENGTH_DEEP);
         s.sdrLutCompensationEnabled = prefs.getBoolean(KEY_SDR_LUT_COMP_ENABLED, legLutComp);
         s.sdrHighlightKneePct = snapKnee(prefs.getInt(KEY_SDR_HIGHLIGHT_KNEE_PCT, legKnee));
-        s.sdrShadowExpansion = clamp(prefs.getInt(KEY_SDR_SHADOW_EXPANSION, legShadow),
-                SHADOW_OFF, SHADOW_HIGH);
+        s.sdrKneeMode = clamp(prefs.getInt(KEY_SDR_KNEE_MODE, KNEE_MODE_ADAPTIVE),
+                KNEE_MODE_ADAPTIVE, KNEE_MODE_MANUAL_INPUT);
+        s.sdrManualKneeInputPct = clampManualKnee(prefs.getInt(KEY_SDR_MANUAL_KNEE_INPUT, 50));
+        s.sdrShadowExpansion = SHADOW_OFF;
         s.sdrMaxLinearGain = clampFloat(prefs.getFloat(KEY_SDR_MAX_LINEAR_GAIN, legMaxGain), 2.0f, 8.0f);
         s.sdrLowEndLutLiftPct = clamp(prefs.getInt(KEY_SDR_LOW_END_LUT_LIFT, legLowEnd),
                 LOW_END_LUT_MIN, LOW_END_LUT_MAX);
@@ -282,8 +314,10 @@ public final class ConfigStore {
                 STRENGTH_SUBTLE, STRENGTH_DEEP);
         s.hdrLutCompensationEnabled = prefs.getBoolean(KEY_HDR_LUT_COMP_ENABLED, legLutComp);
         s.hdrHighlightKneePct = snapKnee(prefs.getInt(KEY_HDR_HIGHLIGHT_KNEE_PCT, legKnee));
-        s.hdrShadowExpansion = clamp(prefs.getInt(KEY_HDR_SHADOW_EXPANSION, legShadow),
-                SHADOW_OFF, SHADOW_HIGH);
+        s.hdrKneeMode = clamp(prefs.getInt(KEY_HDR_KNEE_MODE, KNEE_MODE_ADAPTIVE),
+                KNEE_MODE_ADAPTIVE, KNEE_MODE_MANUAL_INPUT);
+        s.hdrManualKneeInputPct = clampManualKnee(prefs.getInt(KEY_HDR_MANUAL_KNEE_INPUT, 50));
+        s.hdrShadowExpansion = SHADOW_OFF;
         s.hdrMaxLinearGain = clampFloat(prefs.getFloat(KEY_HDR_MAX_LINEAR_GAIN, legMaxGain), 2.0f, 8.0f);
         s.hdrLowEndLutLiftPct = clamp(prefs.getInt(KEY_HDR_LOW_END_LUT_LIFT, legLowEnd),
                 LOW_END_LUT_MIN, LOW_END_LUT_MAX);
@@ -301,6 +335,8 @@ public final class ConfigStore {
         s.webUiPort = clamp(prefs.getInt(KEY_WEB_UI_PORT, DEFAULT_WEB_UI_PORT), 1024, 65535);
         s.laserCurveMode = clamp(prefs.getInt(KEY_LASER_CURVE_MODE, LASER_CURVE_SOFT_DIODE),
                 LASER_CURVE_LINEAR, LASER_CURVE_DEEP_DIODE);
+        s.transitionSpeed = clamp(prefs.getInt(KEY_TRANSITION_SPEED, TRANSITION_MEDIUM),
+                TRANSITION_LOW, TRANSITION_HIGH);
         s.rgbTrimMode = clamp(prefs.getInt(KEY_RGB_TRIM_MODE, TRIM_MODE_SHADOW_BIAS),
                 TRIM_MODE_UNIFORM, TRIM_MODE_SHADOW_BIAS);
         s.lowLaserRedTrimPct = clamp(prefs.getInt(KEY_LOW_LASER_RED_TRIM, 0),
@@ -335,7 +371,9 @@ public final class ConfigStore {
                 .putInt(KEY_SDR_DIMMING_STRENGTH, clamp(s.sdrDimmingStrength, STRENGTH_SUBTLE, STRENGTH_DEEP))
                 .putBoolean(KEY_SDR_LUT_COMP_ENABLED, s.sdrLutCompensationEnabled)
                 .putInt(KEY_SDR_HIGHLIGHT_KNEE_PCT, snapKnee(s.sdrHighlightKneePct))
-                .putInt(KEY_SDR_SHADOW_EXPANSION, clamp(s.sdrShadowExpansion, SHADOW_OFF, SHADOW_HIGH))
+                .putInt(KEY_SDR_KNEE_MODE, clamp(s.sdrKneeMode, KNEE_MODE_ADAPTIVE, KNEE_MODE_MANUAL_INPUT))
+                .putInt(KEY_SDR_MANUAL_KNEE_INPUT, clampManualKnee(s.sdrManualKneeInputPct))
+                .putInt(KEY_SDR_SHADOW_EXPANSION, SHADOW_OFF)
                 .putFloat(KEY_SDR_MAX_LINEAR_GAIN, clampFloat(s.sdrMaxLinearGain, 2.0f, 8.0f))
                 .putInt(KEY_SDR_LOW_END_LUT_LIFT, clamp(s.sdrLowEndLutLiftPct, LOW_END_LUT_MIN, LOW_END_LUT_MAX))
                 .putInt(KEY_SDR_LUT_MODE, clamp(s.sdrLutMode, SDR_LUT_KNEE_COMP, SDR_LUT_DYNAMIC_GAMMA))
@@ -343,7 +381,9 @@ public final class ConfigStore {
                 .putInt(KEY_HDR_DIMMING_STRENGTH, clamp(s.hdrDimmingStrength, STRENGTH_SUBTLE, STRENGTH_DEEP))
                 .putBoolean(KEY_HDR_LUT_COMP_ENABLED, s.hdrLutCompensationEnabled)
                 .putInt(KEY_HDR_HIGHLIGHT_KNEE_PCT, snapKnee(s.hdrHighlightKneePct))
-                .putInt(KEY_HDR_SHADOW_EXPANSION, clamp(s.hdrShadowExpansion, SHADOW_OFF, SHADOW_HIGH))
+                .putInt(KEY_HDR_KNEE_MODE, clamp(s.hdrKneeMode, KNEE_MODE_ADAPTIVE, KNEE_MODE_MANUAL_INPUT))
+                .putInt(KEY_HDR_MANUAL_KNEE_INPUT, clampManualKnee(s.hdrManualKneeInputPct))
+                .putInt(KEY_HDR_SHADOW_EXPANSION, SHADOW_OFF)
                 .putFloat(KEY_HDR_MAX_LINEAR_GAIN, clampFloat(s.hdrMaxLinearGain, 2.0f, 8.0f))
                 .putInt(KEY_HDR_LOW_END_LUT_LIFT, clamp(s.hdrLowEndLutLiftPct, LOW_END_LUT_MIN, LOW_END_LUT_MAX))
                 .putInt(KEY_MEASURED_PEAK_NITS, clamp(s.measuredPeakNits, PEAK_NITS_MIN, PEAK_NITS_MAX))
@@ -357,6 +397,8 @@ public final class ConfigStore {
                 .putString(KEY_WEB_UI_PIN, pin)
                 .putInt(KEY_LASER_CURVE_MODE, clamp(s.laserCurveMode,
                         LASER_CURVE_LINEAR, LASER_CURVE_DEEP_DIODE))
+                .putInt(KEY_TRANSITION_SPEED, clamp(s.transitionSpeed,
+                        TRANSITION_LOW, TRANSITION_HIGH))
                 .putInt(KEY_RGB_TRIM_MODE, clamp(s.rgbTrimMode, TRIM_MODE_UNIFORM, TRIM_MODE_SHADOW_BIAS))
                 .putInt(KEY_LOW_LASER_RED_TRIM, clamp(s.lowLaserRedTrimPct, RGB_TRIM_MIN, RGB_TRIM_MAX))
                 .putInt(KEY_LOW_LASER_GREEN_TRIM, clamp(s.lowLaserGreenTrimPct, RGB_TRIM_MIN, RGB_TRIM_MAX))
@@ -485,6 +527,14 @@ public final class ConfigStore {
         }
     }
 
+    public static String transitionSpeedLabel(int speed) {
+        switch (speed) {
+            case TRANSITION_LOW: return "Low (Smooth)";
+            case TRANSITION_HIGH: return "High (Fast)";
+            default: return "Medium";
+        }
+    }
+
     public static String rgbTrimModeLabel(int mode) {
         return (mode == TRIM_MODE_UNIFORM) ? "Uniform" : "Shadow-Bias";
     }
@@ -499,9 +549,11 @@ public final class ConfigStore {
     }
 
     public static int snapKnee(int pct) {
-        if (pct <= 70) return 65;
-        if (pct >= 80) return 85;
-        return 75;
+        return clamp(pct, KNEE_MIN, KNEE_MAX);
+    }
+
+    public static int clampManualKnee(int pct) {
+        return clamp(pct, MANUAL_KNEE_MIN, MANUAL_KNEE_MAX);
     }
 
     public static int clamp(int v, int lo, int hi) {

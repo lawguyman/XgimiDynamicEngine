@@ -33,7 +33,6 @@ public final class MainActivity extends Activity {
     private Button btnHdrStrength;
     private Button btnHdrLutComp;
     private Button btnHdrKnee;
-    private Button btnHdrShadow;
     private Button btnHdrLowEndLift;
     private Button btnPeakNits;
     private TextView tvSdrSection;
@@ -42,9 +41,9 @@ public final class MainActivity extends Activity {
     private Button btnSdrLutComp;
     private Button btnSdrLutMode;
     private Button btnSdrKnee;
-    private Button btnSdrShadow;
     private Button btnSdrLowEndLift;
     private Button btnLaserCurve;
+    private Button btnTransitionSpeed;
     private Button btnScatterGuard;
     private Button btnIrisMode;
     private Button btnTrimMode;
@@ -132,7 +131,7 @@ public final class MainActivity extends Activity {
         LinearLayout titleBox = new LinearLayout(this);
         titleBox.setOrientation(LinearLayout.VERTICAL);
         TextView tvTitle = new TextView(this);
-        tvTitle.setText("XGIMI Dynamic Engine v1.5.1");
+        tvTitle.setText("XGIMI Dynamic Engine v1.5.2");
         tvTitle.setTextColor(Color.parseColor("#F1F5F9"));
         tvTitle.setTextSize(20f);
         tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
@@ -182,12 +181,8 @@ public final class MainActivity extends Activity {
             commitConfig();
         });
         btnHdrKnee = makeButton(v -> {
-            int[] knees = { 65, 75, 85 };
+            int[] knees = { 55, 60, 65, 70, 75, 80, 85, 90 };
             settings.hdrHighlightKneePct = nextInCycle(settings.hdrHighlightKneePct, knees);
-            commitConfig();
-        });
-        btnHdrShadow = makeButton(v -> {
-            settings.hdrShadowExpansion = (settings.hdrShadowExpansion + 1) % 4;
             commitConfig();
         });
         btnHdrLowEndLift = makeButton(v -> {
@@ -204,7 +199,6 @@ public final class MainActivity extends Activity {
         leftCol.addView(btnHdrStrength, btnLp());
         leftCol.addView(btnHdrLutComp, btnLp());
         leftCol.addView(btnHdrKnee, btnLp());
-        leftCol.addView(btnHdrShadow, btnLp());
         leftCol.addView(btnHdrLowEndLift, btnLp());
         leftCol.addView(btnPeakNits, btnLp());
 
@@ -230,12 +224,8 @@ public final class MainActivity extends Activity {
             commitConfig();
         });
         btnSdrKnee = makeButton(v -> {
-            int[] knees = { 65, 75, 85 };
+            int[] knees = { 55, 60, 65, 70, 75, 80, 85, 90 };
             settings.sdrHighlightKneePct = nextInCycle(settings.sdrHighlightKneePct, knees);
-            commitConfig();
-        });
-        btnSdrShadow = makeButton(v -> {
-            settings.sdrShadowExpansion = (settings.sdrShadowExpansion + 1) % 4;
             commitConfig();
         });
         btnSdrLowEndLift = makeButton(v -> {
@@ -248,13 +238,16 @@ public final class MainActivity extends Activity {
         leftCol.addView(btnSdrLutComp, btnLp());
         leftCol.addView(btnSdrLutMode, btnLp());
         leftCol.addView(btnSdrKnee, btnLp());
-        leftCol.addView(btnSdrShadow, btnLp());
         leftCol.addView(btnSdrLowEndLift, btnLp());
 
         // Section 3: Global Laser Diode & Low-Laser RGB Tint Trim
         leftCol.addView(makeSectionTitle("GLOBAL HARDWARE (LASER CURVE & LOW-LASER RGB TRIM)"));
         btnLaserCurve = makeButton(v -> {
             settings.laserCurveMode = (settings.laserCurveMode + 1) % 3;
+            commitConfig();
+        });
+        btnTransitionSpeed = makeButton(v -> {
+            settings.transitionSpeed = (settings.transitionSpeed + 1) % 3;
             commitConfig();
         });
         btnScatterGuard = makeButton(v -> {
@@ -291,6 +284,7 @@ public final class MainActivity extends Activity {
             commitConfig();
         });
         leftCol.addView(btnLaserCurve, btnLp());
+        leftCol.addView(btnTransitionSpeed, btnLp());
         leftCol.addView(btnScatterGuard, btnLp());
         leftCol.addView(btnIrisMode, btnLp());
         leftCol.addView(btnTrimMode, btnLp());
@@ -423,7 +417,6 @@ public final class MainActivity extends Activity {
                 ConfigStore.strengthLabel(settings.hdrDimmingStrength), settings.hdrMaxLinearGain));
         btnHdrLutComp.setText("HDR 256-pt LUT Comp: " + (settings.hdrLutCompensationEnabled ? "ON" : "OFF"));
         btnHdrKnee.setText(String.format(Locale.US, "HDR Highlight Knee: %d%%", settings.hdrHighlightKneePct));
-        btnHdrShadow.setText("HDR Shadow Detail: " + ConfigStore.shadowLabel(settings.hdrShadowExpansion));
         btnHdrLowEndLift.setText("HDR Low-End LUT Lift: " + ConfigStore.lowEndLutLabel(settings.hdrLowEndLutLiftPct));
         btnPeakNits.setText(String.format(Locale.US, "HDR Peak Nits Ref: %d nits", settings.measuredPeakNits));
 
@@ -435,10 +428,10 @@ public final class MainActivity extends Activity {
         btnSdrKnee.setText(String.format(Locale.US, "SDR Highlight Knee: %d%%", settings.sdrHighlightKneePct));
         btnSdrKnee.setVisibility(settings.sdrLutMode == ConfigStore.SDR_LUT_DYNAMIC_GAMMA
                 ? View.GONE : View.VISIBLE);
-        btnSdrShadow.setText("SDR Shadow Detail: " + ConfigStore.shadowLabel(settings.sdrShadowExpansion));
         btnSdrLowEndLift.setText("SDR Low-End LUT Lift: " + ConfigStore.lowEndLutLabel(settings.sdrLowEndLutLiftPct));
 
         btnLaserCurve.setText("Global Laser Curve: " + ConfigStore.laserCurveLabel(settings.laserCurveMode));
+        btnTransitionSpeed.setText("Transition Speed: " + ConfigStore.transitionSpeedLabel(settings.transitionSpeed));
         btnScatterGuard.setText("ANSI Scatter Guard (Opt): " + (settings.opticalScatterGuardEnabled ? "ON" : "OFF"));
         btnScatterGuard.setTextColor(Color.parseColor(settings.opticalScatterGuardEnabled ? "#4ADE80" : "#F1F5F9"));
         btnIrisMode.setText(String.format(Locale.US, "Iris Profile: %s (%d:1 / %d:1)",

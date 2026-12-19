@@ -70,6 +70,9 @@ public final class DynamicEngineService extends Service {
         public double codeScale = 1.0;
         public int sdrLutMode = ConfigStore.SDR_LUT_KNEE_COMP;
         public int highlightKneePct = 75;
+        public int kneeMode = ConfigStore.KNEE_MODE_ADAPTIVE;
+        public int manualKneeInputPct = 50;
+        public double effectiveKneeNorm = 0.75;
         public int measuredPeakNits = 170;
         public int[] lutSamples = new int[5]; // [0, 16, 64, 128, 255]
         public int[] lutCurve65 = DynamicLutSolver.sampleLutCurve65(null);
@@ -99,6 +102,8 @@ public final class DynamicEngineService extends Service {
         public boolean staticUiHold;
         public int[] lumaHist64 = new int[FrameMetrics.HIST_BINS];
         public int[] peakRgbHist64 = new int[FrameMetrics.HIST_BINS];
+        public final byte[] wfDensity = new byte[FrameMetrics.WF_COLS * FrameMetrics.WF_BINS];
+        public final int[] wfPeakRgb64 = new int[FrameMetrics.WF_COLS];
         public float loopLatencyMs;
         public long timestampMs;
     }
@@ -534,9 +539,11 @@ public final class DynamicEngineService extends Service {
         int[] cachedHwRgb = bridge.getCurHwCurrentRgb();
 
         long lastStatusPollMs = 0L;
+        long lastDisplayPollMs = 0L;
         long lastVssRetryMs = 0L;
         int consecutiveCaptureFailures = 0;
         int externalOverrideStreak = 0;
+        boolean activeRamp = false;
 
         while (workerRunning) {
             long tickStartNs = System.nanoTime();
@@ -576,9 +583,13 @@ public final class DynamicEngineService extends Service {
                     hasAppliedLut = false;
                     lastAppliedTrimHash = -1;
                     externalOverrideStreak = 0;
+                    lastDisplayPollMs = nowMs;
                     DynamicLutSolver.buildInverseLut256(null, invAppliedLut256);
                     prevHdr = nowHdr;
-                } else if (bridge.isDisplayReady()) {
+                } else if (bridge.isDisplayReady()
+                        && (!activeRamp || (nowMs - lastDisplayPollMs) >= 2000L)) {
+                    // Defer the ~21.6ms readUserLumens1000 poll during active ramps so cadence stays smooth
+                    lastDisplayPollMs = nowMs;
                     // Track user brightness / Eco mode / Eye-Protection changes dynamically
                     int[] pollInfo = bridge.refreshDisplayBounds();
                     int nowMode = bridge.getRawDlpLumensMode();
@@ -814,6 +825,10 @@ public final class DynamicEngineService extends Service {
                     && jointRes != null) ? jointRes.lutResult.codeScale : 1.0;
             snap.sdrLutMode = cfg.sdrLutMode;
             snap.highlightKneePct = cfg.highlightKneePct(prevHdr);
+            snap.kneeMode = cfg.kneeMode(prevHdr);
+            snap.manualKneeInputPct = cfg.manualKneeInputPct(prevHdr);
+            snap.effectiveKneeNorm = (!bypassNow && !fftbTookOwnership && !fftbEngine.isLaserBlanked()
+                    && jointRes != null) ? jointRes.lutResult.effectiveKnee : (cfg.highlightKneePct(prevHdr) / 100.0);
             snap.measuredPeakNits = cfg.measuredPeakNits;
             snap.lowEndLutLiftPct = bypassNow ? 0 : cfg.lowEndLutLiftPct(prevHdr);
             snap.trimBlendPct = bypassNow ? 0 : (int) Math.round(DynamicLutSolver.lowLaserTrimBlend(outLaser) * 100.0);
@@ -836,10 +851,13 @@ public final class DynamicEngineService extends Service {
                         true,
                         cfg.maxLinearGain(prevHdr),
                         cfg.highlightKneePct(prevHdr) / 100.0,
-                        cfg.shadowExpansion(prevHdr),
+                        ConfigStore.SHADOW_OFF,
                         prevHdr,
                         0,
-                        prevHdr ? ConfigStore.SDR_LUT_KNEE_COMP : cfg.sdrLutMode
+                        prevHdr ? ConfigStore.SDR_LUT_KNEE_COMP : cfg.sdrLutMode,
+                        cfg.kneeMode(prevHdr),
+                        cfg.manualKneeInputPct(prevHdr) / 100.0,
+                        cfg.measuredPeakNits
                 ).lut;
             }
             snap.baseLutCurve65 = DynamicLutSolver.sampleLutCurve65(baseLut);
@@ -861,6 +879,8 @@ public final class DynamicEngineService extends Service {
             if (captured) {
                 System.arraycopy(metrics.lumaHist64, 0, snap.lumaHist64, 0, FrameMetrics.HIST_BINS);
                 System.arraycopy(metrics.peakRgbHist64, 0, snap.peakRgbHist64, 0, FrameMetrics.HIST_BINS);
+                System.arraycopy(metrics.wfDensity, 0, snap.wfDensity, 0, FrameMetrics.WF_COLS * FrameMetrics.WF_BINS);
+                System.arraycopy(metrics.wfPeakRgb64, 0, snap.wfPeakRgb64, 0, FrameMetrics.WF_COLS);
             }
             snap.loopLatencyMs = tickElapsedNs / 1_000_000f;
             snap.timestampMs = nowMs;
@@ -870,6 +890,9 @@ public final class DynamicEngineService extends Service {
             }
 
             int fState = fftbEngine.getState();
+            activeRamp = (!bypassNow && !fftbEngine.isLaserBlanked() && jointRes != null
+                    && (jointRes.fastCutActive
+                            || Math.abs(jointRes.targetOpticalRatio - jointRes.appliedOpticalRatio) > 0.04));
             long targetTickMs = (fState == FftbEngine.STATE_FADING_OUT || fState == FftbEngine.STATE_FADING_IN)
                     ? TICK_FADE_MS : TICK_STEADY_MS;
             long elapsedMs = tickElapsedNs / 1_000_000L;
@@ -925,15 +948,11 @@ public final class DynamicEngineService extends Service {
     }
 
     private void commitLutAndLaserOrdered(char[] lut, int targetLaser, boolean skipTrim, ConfigStore.Settings cfg) {
-        if (lastAppliedLaser > 0 && targetLaser < lastAppliedLaser) {
-            // Dropping laser: lower physical laser first so high-gain LUT never flashes at old laser power
-            commitLaserIfChanged(targetLaser);
-            commitLutIfChanged(lut, targetLaser, skipTrim, cfg);
-        } else {
-            // Raising/steady laser: lower LUT gain first before raising physical laser power
-            commitLutIfChanged(lut, targetLaser, skipTrim, cfg);
-            commitLaserIfChanged(targetLaser);
-        }
+        // Live MT5877 measurement: setLaserLevel (TX 116) blocks synchronously ~48.8 ms until HW settles,
+        // while setGammaLut256 (TX 13) takes ~7.8 ms. Always write laser FIRST, then LUT SECOND in BOTH
+        // directions so dark->bright transitions never stall 3 frames at (old dim laser * low-gain LUT).
+        commitLaserIfChanged(targetLaser);
+        commitLutIfChanged(lut, targetLaser, skipTrim, cfg);
     }
 
     private void commitLaserIfChanged(int targetLaser) {

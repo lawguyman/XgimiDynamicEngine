@@ -223,7 +223,7 @@ public final class WebControlServer {
             }
             if ("GET".equals(method) && "/api/auth".equals(path)) {
                 boolean authed = isSessionValid(sid);
-                sendJson(out, 200, "{\"authenticated\":" + authed + ",\"version\":\"1.5.1\"}", null);
+                sendJson(out, 200, "{\"authenticated\":" + authed + ",\"version\":\"1.5.2\"}", null);
                 return;
             }
             if ("POST".equals(method) && "/api/login".equals(path)) {
@@ -375,10 +375,16 @@ public final class WebControlServer {
             next.sdrHighlightKneePct = ConfigStore.snapKnee(v);
             settingsChanged = true;
         }
-        if (json.containsKey("sdrShadowExpansion")) {
-            Integer v = asInt(json.get("sdrShadowExpansion"));
-            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid sdrShadowExpansion\"}", null); return; }
-            next.sdrShadowExpansion = ConfigStore.clamp(v, ConfigStore.SHADOW_OFF, ConfigStore.SHADOW_HIGH);
+        if (json.containsKey("sdrKneeMode")) {
+            Integer v = asInt(json.get("sdrKneeMode"));
+            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid sdrKneeMode\"}", null); return; }
+            next.sdrKneeMode = ConfigStore.clamp(v, ConfigStore.KNEE_MODE_ADAPTIVE, ConfigStore.KNEE_MODE_MANUAL_INPUT);
+            settingsChanged = true;
+        }
+        if (json.containsKey("sdrManualKneeInputPct")) {
+            Integer v = asInt(json.get("sdrManualKneeInputPct"));
+            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid sdrManualKneeInputPct\"}", null); return; }
+            next.sdrManualKneeInputPct = ConfigStore.clampManualKnee(v);
             settingsChanged = true;
         }
         if (json.containsKey("sdrLowEndLutLiftPct")) {
@@ -418,10 +424,16 @@ public final class WebControlServer {
             next.hdrHighlightKneePct = ConfigStore.snapKnee(v);
             settingsChanged = true;
         }
-        if (json.containsKey("hdrShadowExpansion")) {
-            Integer v = asInt(json.get("hdrShadowExpansion"));
-            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid hdrShadowExpansion\"}", null); return; }
-            next.hdrShadowExpansion = ConfigStore.clamp(v, ConfigStore.SHADOW_OFF, ConfigStore.SHADOW_HIGH);
+        if (json.containsKey("hdrKneeMode")) {
+            Integer v = asInt(json.get("hdrKneeMode"));
+            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid hdrKneeMode\"}", null); return; }
+            next.hdrKneeMode = ConfigStore.clamp(v, ConfigStore.KNEE_MODE_ADAPTIVE, ConfigStore.KNEE_MODE_MANUAL_INPUT);
+            settingsChanged = true;
+        }
+        if (json.containsKey("hdrManualKneeInputPct")) {
+            Integer v = asInt(json.get("hdrManualKneeInputPct"));
+            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid hdrManualKneeInputPct\"}", null); return; }
+            next.hdrManualKneeInputPct = ConfigStore.clampManualKnee(v);
             settingsChanged = true;
         }
         if (json.containsKey("hdrLowEndLutLiftPct")) {
@@ -500,6 +512,12 @@ public final class WebControlServer {
             Boolean v = asBool(json.get("blockNativeDble"));
             if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid blockNativeDble\"}", null); return; }
             next.blockNativeDble = v;
+            settingsChanged = true;
+        }
+        if (json.containsKey("transitionSpeed")) {
+            Integer v = asInt(json.get("transitionSpeed"));
+            if (v == null) { sendJson(out, 400, "{\"error\":\"Invalid transitionSpeed\"}", null); return; }
+            next.transitionSpeed = ConfigStore.clamp(v, ConfigStore.TRANSITION_LOW, ConfigStore.TRANSITION_HIGH);
             settingsChanged = true;
         }
         if (json.containsKey("opticalScatterGuardEnabled")) {
@@ -691,6 +709,9 @@ public final class WebControlServer {
         sb.append(",\"codeScale\":").append(String.format(Locale.US, "%.3f", t.codeScale));
         sb.append(",\"sdrLutMode\":").append(t.sdrLutMode);
         sb.append(",\"knee\":").append(t.highlightKneePct);
+        sb.append(",\"kneeMode\":").append(t.kneeMode);
+        sb.append(",\"manualKnee\":").append(t.manualKneeInputPct);
+        sb.append(",\"effKnee\":").append(String.format(Locale.US, "%.3f", t.effectiveKneeNorm));
         sb.append(",\"peakNits\":").append(t.measuredPeakNits);
         sb.append(",\"lowEndLift\":").append(t.lowEndLutLiftPct);
         sb.append(",\"trimBlend\":").append(t.trimBlendPct);
@@ -725,10 +746,23 @@ public final class WebControlServer {
         appendIntArray(sb, t.baseLutCurve65, 65);
         sb.append(",\"baseLow16\":");
         appendIntArray(sb, t.baseLutLow16, 16);
+        sb.append(",\"wf\":\"");
+        appendHexNibbles(sb, t.wfDensity, FrameMetrics.WF_COLS * FrameMetrics.WF_BINS);
+        sb.append("\",\"wfPeak\":");
+        appendIntArray(sb, t.wfPeakRgb64, FrameMetrics.WF_COLS);
+    }
+
+    private static final char[] HEX_CHARS = "0123456789abcdef".toCharArray();
+
+    private static void appendHexNibbles(StringBuilder sb, byte[] arr, int len) {
+        for (int i = 0; i < len; i++) {
+            int v = (arr != null && i < arr.length) ? (arr[i] & 0x0F) : 0;
+            sb.append(HEX_CHARS[v]);
+        }
     }
 
     private static String buildTelemetryJson(DynamicEngineService.TelemetrySnapshot t) {
-        StringBuilder sb = new StringBuilder(2200);
+        StringBuilder sb = new StringBuilder(4800);
         sb.append('{');
         appendTelemetryFields(sb, t);
         sb.append('}');
@@ -742,8 +776,8 @@ public final class WebControlServer {
     ) {
         if (s == null) s = new ConfigStore.Settings();
         if (t == null) t = new DynamicEngineService.TelemetrySnapshot();
-        StringBuilder sb = new StringBuilder(3000);
-        sb.append("{\"version\":\"1.5.1\",\"bypass\":").append(bypassActive).append(",\"settings\":{");
+        StringBuilder sb = new StringBuilder(5600);
+        sb.append("{\"version\":\"1.5.2\",\"bypass\":").append(bypassActive).append(",\"settings\":{");
         sb.append("\"enabled\":").append(s.enabled);
         sb.append(",\"bypass\":").append(bypassActive);
         sb.append(",\"sdrDimmingFloor\":").append(s.sdrDimmingFloor);
@@ -751,7 +785,8 @@ public final class WebControlServer {
         sb.append(",\"sdrMaxLinearGain\":").append(String.format(Locale.US, "%.2f", s.sdrMaxLinearGain));
         sb.append(",\"sdrLutCompensationEnabled\":").append(s.sdrLutCompensationEnabled);
         sb.append(",\"sdrHighlightKneePct\":").append(s.sdrHighlightKneePct);
-        sb.append(",\"sdrShadowExpansion\":").append(s.sdrShadowExpansion);
+        sb.append(",\"sdrKneeMode\":").append(s.sdrKneeMode);
+        sb.append(",\"sdrManualKneeInputPct\":").append(s.sdrManualKneeInputPct);
         sb.append(",\"sdrLowEndLutLiftPct\":").append(s.sdrLowEndLutLiftPct);
         sb.append(",\"sdrLutMode\":").append(s.sdrLutMode);
         sb.append(",\"hdrDimmingFloor\":").append(s.hdrDimmingFloor);
@@ -759,10 +794,12 @@ public final class WebControlServer {
         sb.append(",\"hdrMaxLinearGain\":").append(String.format(Locale.US, "%.2f", s.hdrMaxLinearGain));
         sb.append(",\"hdrLutCompensationEnabled\":").append(s.hdrLutCompensationEnabled);
         sb.append(",\"hdrHighlightKneePct\":").append(s.hdrHighlightKneePct);
-        sb.append(",\"hdrShadowExpansion\":").append(s.hdrShadowExpansion);
+        sb.append(",\"hdrKneeMode\":").append(s.hdrKneeMode);
+        sb.append(",\"hdrManualKneeInputPct\":").append(s.hdrManualKneeInputPct);
         sb.append(",\"hdrLowEndLutLiftPct\":").append(s.hdrLowEndLutLiftPct);
         sb.append(",\"measuredPeakNits\":").append(s.measuredPeakNits);
         sb.append(",\"laserCurveMode\":").append(s.laserCurveMode);
+        sb.append(",\"transitionSpeed\":").append(s.transitionSpeed);
         sb.append(",\"rgbTrimMode\":").append(s.rgbTrimMode);
         sb.append(",\"lowLaserRedTrimPct\":").append(s.lowLaserRedTrimPct);
         sb.append(",\"lowLaserGreenTrimPct\":").append(s.lowLaserGreenTrimPct);
@@ -992,7 +1029,7 @@ public final class WebControlServer {
             + "<body>\n"
             + "<div class=\"wrap\">\n"
             + "  <div class=\"hdr\">\n"
-            + "    <div><div class=\"title\">XGIMI Titan Noir Dynamic Engine</div><div class=\"sub\">Live Histogram, EOTF/Gamma &amp; HDR10/SDR Remote &bull; v1.5.1</div></div>\n"
+            + "    <div><div class=\"title\">XGIMI Titan Noir Dynamic Engine</div><div class=\"sub\">Live Histogram, EOTF/Gamma &amp; HDR10/SDR Remote &bull; v1.5.2</div></div>\n"
             + "    <button id=\"btnLogout\" class=\"hidden\" style=\"flex:0 0 auto;padding:7px 12px;font-size:12px;\">Lock</button>\n"
             + "  </div>\n"
             + "  <div id=\"loginView\" class=\"card\">\n"
@@ -1004,9 +1041,13 @@ public final class WebControlServer {
             + "  </div>\n"
             + "  <div id=\"appView\" class=\"hidden\">\n"
             + "    <div class=\"card\">\n"
-            + "      <div class=\"hdr\" style=\"margin-bottom:6px;\">\n"
-            + "        <span class=\"label\" style=\"margin:0;\">Live Histogram &amp; Active LUT (Teal=Luma &bull; Amber=PeakRGB &bull; Cyan=LUT)</span>\n"
-            + "        <span id=\"bSignal\" class=\"sub\">--</span>\n"
+            + "      <div class=\"hdr\" style=\"margin-bottom:6px;flex-wrap:wrap;\">\n"
+            + "        <span id=\"scopeTitle\" class=\"label\" style=\"margin:0;\">Live Histogram &amp; Active LUT (Teal=Luma &bull; Amber=PeakRGB &bull; Cyan=LUT)</span>\n"
+            + "        <div style=\"display:flex;align-items:center;gap:6px;\">\n"
+            + "          <span id=\"bSignal\" class=\"sub\">--</span>\n"
+            + "          <button id=\"sm_hist\" class=\"on\" onclick=\"setScopeMode('hist')\" style=\"padding:4px 8px;font-size:11px;min-width:0;\">Histogram</button>\n"
+            + "          <button id=\"sm_wave\" onclick=\"setScopeMode('wave')\" style=\"padding:4px 8px;font-size:11px;min-width:0;\">Waveform</button>\n"
+            + "        </div>\n"
             + "      </div>\n"
             + "      <canvas id=\"histCanvas\" width=\"640\" height=\"360\"></canvas>\n"
             + "      <div class=\"vid-bar\">\n"
@@ -1022,46 +1063,55 @@ public final class WebControlServer {
             + "      </div>\n"
             + "    </div>\n"
             + "    <div class=\"card\">\n"
-            + "      <div class=\"label\">Master, A/B Bypass &amp; Overlay</div>\n"
+            + "      <div class=\"label\">Quick Master Controls</div>\n"
             + "      <div class=\"row\">\n"
             + "        <button id=\"btnMaster\" data-k=\"enabled\">Engine: OFF</button>\n"
             + "        <button id=\"btnBypass\" data-k=\"bypass\">A/B Bypass: OFF</button>\n"
-            + "        <button id=\"btnHud\" data-k=\"hudEnabled\">TV HUD: ON</button>\n"
-            + "        <button id=\"btnBlockDble\" data-k=\"blockNativeDble\">Block DBLE: ON</button>\n"
             + "      </div>\n"
             + "    </div>\n"
             + "    <div class=\"card\">\n"
-            + "      <div class=\"label\">Signal Profile (Independent HDR10 &amp; SDR Tuning)</div>\n"
+            + "      <div class=\"label\">Mode &amp; Settings Tabs (HDR10 &bull; SDR &bull; Global)</div>\n"
             + "      <div class=\"row\">\n"
-            + "        <button id=\"tabHdr\" onclick=\"selectTab('hdr',false)\">HDR10 Profile</button>\n"
-            + "        <button id=\"tabSdr\" onclick=\"selectTab('sdr',false)\">SDR Profile</button>\n"
-            + "        <button id=\"btnFollowTv\" onclick=\"enableFollowTv()\" style=\"flex:0.65;\">Auto-Follow</button>\n"
+            + "        <button id=\"tabHdr\" onclick=\"selectTab('hdr',false)\">HDR10</button>\n"
+            + "        <button id=\"tabSdr\" onclick=\"selectTab('sdr',false)\">SDR</button>\n"
+            + "        <button id=\"tabGlobal\" onclick=\"selectTab('global',false)\">Global</button>\n"
+            + "        <button id=\"btnFollowTv\" onclick=\"enableFollowTv()\" style=\"flex:0.7;\">Auto-Follow</button>\n"
             + "      </div>\n"
             + "      <div id=\"tabNotice\" class=\"sub hidden\" style=\"color:var(--amber);margin-top:4px;\"></div>\n"
             + "    </div>\n"
+            + "    <div id=\"profilePane\">\n"
             + "    <div class=\"card\">\n"
             + "      <div class=\"hdr\" style=\"margin-bottom:6px;\">\n"
-            + "        <span class=\"label\" style=\"margin:0;\"><span id=\"profTag1\">SDR</span> Dynamic EOTF / Gamma &amp; Low-End LUT</span>\n"
-            + "        <div style=\"display:flex;gap:4px;\">\n"
+            + "        <span class=\"label\" style=\"margin:0;\"><span id=\"profTag1\">SDR</span> Dynamic EOTF / Gamma &amp; Curve Shaping</span>\n"
+            + "        <div id=\"eotfModeBar\" style=\"display:flex;gap:4px;\">\n"
             + "          <button id=\"em_eotf\" class=\"on\" onclick=\"setEotfMode('eotf')\" style=\"padding:4px 8px;font-size:11px;min-width:0;\">EOTF/Gamma</button>\n"
             + "          <button id=\"em_toe\" onclick=\"setEotfMode('toe')\" style=\"padding:4px 8px;font-size:11px;min-width:0;\">0-20% Toe</button>\n"
             + "          <button id=\"em_gamma\" onclick=\"setEotfMode('gamma')\" style=\"padding:4px 8px;font-size:11px;min-width:0;\">Eff Gamma</button>\n"
             + "        </div>\n"
             + "      </div>\n"
             + "      <canvas id=\"eotfCanvas\" width=\"640\" height=\"270\" style=\"margin-bottom:8px;\"></canvas>\n"
-            + "      <div class=\"label\" style=\"margin-bottom:4px;\">Low-End LUT Brightness Slider (1%&ndash;15% Shadow Toe)</div>\n"
+            + "      <div class=\"label\" style=\"margin-bottom:4px;\">Shadow Toe (Low-End LUT Brightness, tap value to reset)</div>\n"
             + "      <div class=\"sld-row\">\n"
             + "        <span class=\"sub\">-20</span>\n"
             + "        <input id=\"lowEndSlider\" type=\"range\" min=\"-20\" max=\"20\" step=\"1\" value=\"0\">\n"
             + "        <span class=\"sub\">+20</span>\n"
-            + "        <span id=\"lblLowEnd\" class=\"sld-val\">0</span>\n"
+            + "        <span id=\"lblLowEnd\" class=\"sld-val\" style=\"cursor:pointer;\" onclick=\"setLowEnd(0)\" title=\"Tap to reset to 0\">0</span>\n"
             + "      </div>\n"
-            + "      <div class=\"row\">\n"
-            + "        <button onclick=\"nudgeProf('LowEndLutLiftPct',-1,-20,20)\">&minus;1</button>\n"
-            + "        <button onclick=\"setLowEnd(0)\">Reset (0)</button>\n"
-            + "        <button onclick=\"nudgeProf('LowEndLutLiftPct',1,-20,20)\">+1</button>\n"
+            + "      <div class=\"sub\">Shapes 1%&ndash;15% shadow toe while pinning black code 0 at 0 and leaving midtones/highlights untouched.</div>\n"
+            + "      <div id=\"kneeBlock\" style=\"border-top:1px solid var(--border);margin-top:10px;padding-top:10px;\">\n"
+            + "        <div class=\"label\" style=\"margin-bottom:6px;\"><span id=\"profTag5\">SDR</span> Highlight Knee (tap value to reset)</div>\n"
+            + "        <div class=\"row\" style=\"margin-bottom:8px;\">\n"
+            + "          <button data-pset=\"KneeMode\" data-val=\"0\">Adaptive (Headroom)</button>\n"
+            + "          <button data-pset=\"KneeMode\" data-val=\"1\">Manual (Input %)</button>\n"
+            + "        </div>\n"
+            + "        <div class=\"sld-row\">\n"
+            + "          <span id=\"lblKneeMin\" class=\"sub\">55%</span>\n"
+            + "          <input id=\"kneeSlider\" type=\"range\" min=\"55\" max=\"90\" step=\"1\" value=\"75\">\n"
+            + "          <span id=\"lblKneeMax\" class=\"sub\">90%</span>\n"
+            + "          <span id=\"lblKnee\" class=\"sld-val\" style=\"color:var(--amber);cursor:pointer;\" onclick=\"resetKnee()\" title=\"Tap to reset\">75%</span>\n"
+            + "        </div>\n"
+            + "        <div id=\"lblKneeInfo\" class=\"sub\">Adaptive headroom &mdash; auto-scales with laser dimming.</div>\n"
             + "      </div>\n"
-            + "      <div class=\"sub\">Shapes low-percentage codes (1%&ndash;15% IRE) in the active profile&rsquo;s 256-pt LUT while keeping black code 0 pinned at 0 and midtones/highlights untouched.</div>\n"
             + "    </div>\n"
             + "    <div class=\"card\">\n"
             + "      <div class=\"label\"><span id=\"profTag2\">SDR</span> Laser Dimming Strength</div>\n"
@@ -1100,34 +1150,59 @@ public final class WebControlServer {
             + "      </div>\n"
             + "      <div id=\"sdrCurveBlock\">\n"
             + "        <div class=\"label\">SDR Curve Strategy</div>\n"
-            + "        <div class=\"row\" style=\"margin-bottom:8px;\">\n"
+            + "        <div class=\"row\" style=\"margin-bottom:4px;\">\n"
             + "          <button data-set=\"sdrLutMode\" data-val=\"0\">Gain + Knee</button>\n"
             + "          <button data-set=\"sdrLutMode\" data-val=\"1\">Dynamic Gamma</button>\n"
             + "        </div>\n"
             + "      </div>\n"
-            + "      <div id=\"kneeBlock\">\n"
-            + "        <div class=\"label\"><span id=\"profTag5\">SDR</span> Highlight Protection Knee</div>\n"
-            + "        <div class=\"row\">\n"
-            + "          <button data-pset=\"HighlightKneePct\" data-val=\"65\">65%</button>\n"
-            + "          <button data-pset=\"HighlightKneePct\" data-val=\"75\">75%</button>\n"
-            + "          <button data-pset=\"HighlightKneePct\" data-val=\"85\">85%</button>\n"
-            + "        </div>\n"
-            + "      </div>\n"
-            + "      <div class=\"label\" style=\"margin-top:8px;\"><span id=\"profTag6\">SDR</span> Shadow Detail Expansion</div>\n"
-            + "      <div class=\"row\">\n"
-            + "        <button data-pset=\"ShadowExpansion\" data-val=\"0\">Off</button>\n"
-            + "        <button data-pset=\"ShadowExpansion\" data-val=\"1\">Low</button>\n"
-            + "        <button data-pset=\"ShadowExpansion\" data-val=\"2\">Med</button>\n"
-            + "        <button data-pset=\"ShadowExpansion\" data-val=\"3\">High</button>\n"
-            + "      </div>\n"
             + "    </div>\n"
+            + "    </div>\n"
+            + "    <div id=\"globalPane\" class=\"hidden\">\n"
             + "    <div class=\"card\">\n"
-            + "      <div class=\"label\">Global Hardware: Laser Curve &amp; Low-Laser RGB Tint (&lt;250)</div>\n"
-            + "      <div class=\"row\" style=\"margin-bottom:8px;\">\n"
+            + "      <div class=\"label\">Transitions &amp; Laser Response</div>\n"
+            + "      <div class=\"label\" style=\"margin-top:4px;\">Transition Speed (Anti-Flicker / Pumping)</div>\n"
+            + "      <div class=\"row\" style=\"margin-bottom:6px;\">\n"
+            + "        <button data-set=\"transitionSpeed\" data-val=\"0\">Low (Smooth)</button>\n"
+            + "        <button data-set=\"transitionSpeed\" data-val=\"1\">Medium</button>\n"
+            + "        <button data-set=\"transitionSpeed\" data-val=\"2\">High (Fast)</button>\n"
+            + "      </div>\n"
+            + "      <div class=\"sub\" style=\"margin-bottom:10px;\">Balances invisible dimming against fast cut response across bright&harr;dark transitions with bounded per-tick slew caps and reversal hold.</div>\n"
+            + "      <div class=\"label\">Laser Diode Curve Compensation</div>\n"
+            + "      <div class=\"row\">\n"
             + "        <button data-set=\"laserCurveMode\" data-val=\"0\">Linear</button>\n"
             + "        <button data-set=\"laserCurveMode\" data-val=\"1\">Diode Soft</button>\n"
             + "        <button data-set=\"laserCurveMode\" data-val=\"2\">Diode Deep</button>\n"
             + "      </div>\n"
+            + "    </div>\n"
+            + "    <div class=\"card\">\n"
+            + "      <div class=\"label\">Fade-To-Black (FFTB) &amp; Subtitle Mask</div>\n"
+            + "      <div class=\"row\" style=\"margin-bottom:8px;\">\n"
+            + "        <button id=\"btnFftb\" data-k=\"fftbEnabled\">FFTB: ON</button>\n"
+            + "      </div>\n"
+            + "      <div class=\"label\">FFTB Sensitivity</div>\n"
+            + "      <div class=\"row\">\n"
+            + "        <button data-set=\"fftbSensitivity\" data-val=\"0\">Strict</button>\n"
+            + "        <button data-set=\"fftbSensitivity\" data-val=\"1\">Balanced</button>\n"
+            + "        <button data-set=\"fftbSensitivity\" data-val=\"2\">VideoBlack</button>\n"
+            + "        <button data-set=\"fftbSensitivity\" data-val=\"3\">Aggressive</button>\n"
+            + "      </div>\n"
+            + "      <div class=\"label\" style=\"margin-top:8px;\">FFTB Fade-to-Black Time</div>\n"
+            + "      <div class=\"row\">\n"
+            + "        <button data-set=\"fftbFadeMode\" data-val=\"0\">Instant (0s)</button>\n"
+            + "        <button data-set=\"fftbFadeMode\" data-val=\"1\">Fast (0.5s)</button>\n"
+            + "        <button data-set=\"fftbFadeMode\" data-val=\"2\">Cinema (1.0s)</button>\n"
+            + "        <button data-set=\"fftbFadeMode\" data-val=\"3\">Slow (2.0s)</button>\n"
+            + "      </div>\n"
+            + "      <div class=\"label\" style=\"margin-top:8px;\">Subtitle Mask</div>\n"
+            + "      <div class=\"row\">\n"
+            + "        <button data-set=\"subtitleMaskPct\" data-val=\"0\">0%</button>\n"
+            + "        <button data-set=\"subtitleMaskPct\" data-val=\"8\">8%</button>\n"
+            + "        <button data-set=\"subtitleMaskPct\" data-val=\"14\">14%</button>\n"
+            + "        <button data-set=\"subtitleMaskPct\" data-val=\"20\">20%</button>\n"
+            + "      </div>\n"
+            + "    </div>\n"
+            + "    <div class=\"card\">\n"
+            + "      <div class=\"label\">Low-Laser RGB Tint Trim (&lt; 250 / 1000)</div>\n"
             + "      <div class=\"row\" style=\"margin-bottom:8px;\">\n"
             + "        <button data-set=\"rgbTrimMode\" data-val=\"0\">Uniform</button>\n"
             + "        <button data-set=\"rgbTrimMode\" data-val=\"1\">Shadow-Bias</button>\n"
@@ -1136,7 +1211,12 @@ public final class WebControlServer {
             + "      <div class=\"sld-row\"><span class=\"sub\" style=\"min-width:44px;color:#F87171;\">Red</span><input id=\"sldR\" type=\"range\" min=\"-10\" max=\"10\" step=\"2\" value=\"0\"><span id=\"lblR\" class=\"sld-val\" style=\"color:#F87171;\">0%</span></div>\n"
             + "      <div class=\"sld-row\"><span class=\"sub\" style=\"min-width:44px;color:#4ADE80;\">Green</span><input id=\"sldG\" type=\"range\" min=\"-10\" max=\"10\" step=\"2\" value=\"0\"><span id=\"lblG\" class=\"sld-val\" style=\"color:#4ADE80;\">0%</span></div>\n"
             + "      <div class=\"sld-row\"><span class=\"sub\" style=\"min-width:44px;color:#60A5FA;\">Blue</span><input id=\"sldB\" type=\"range\" min=\"-10\" max=\"10\" step=\"2\" value=\"0\"><span id=\"lblB\" class=\"sld-val\" style=\"color:#60A5FA;\">0%</span></div>\n"
-            + "      <div class=\"label\" style=\"margin-top:10px;\">Optional ANSI Optical Scatter Guard &amp; Iris Profile</div>\n"
+            + "    </div>\n"
+            + "    <div class=\"card\">\n"
+            + "      <div class=\"hdr\" style=\"margin-bottom:6px;\">\n"
+            + "        <span class=\"label\" style=\"margin:0;\">Optional ANSI Optical Scatter Guard &amp; Iris Profile</span>\n"
+            + "        <span id=\"lblScatterLive\" class=\"sub\">--</span>\n"
+            + "      </div>\n"
             + "      <div class=\"row\" style=\"margin-bottom:6px;\">\n"
             + "        <button id=\"btnScatterGuard\" data-k=\"opticalScatterGuardEnabled\">ANSI Scatter Guard: OFF</button>\n"
             + "      </div>\n"
@@ -1170,51 +1250,39 @@ public final class WebControlServer {
             + "      </div>\n"
             + "    </div>\n"
             + "    <div class=\"card\">\n"
-            + "      <div class=\"label\">Fade-To-Black (FFTB) &amp; Subtitle Mask</div>\n"
-            + "      <div class=\"row\" style=\"margin-bottom:8px;\">\n"
-            + "        <button id=\"btnFftb\" data-k=\"fftbEnabled\">FFTB: ON</button>\n"
+            + "      <div class=\"hdr\" style=\"margin-bottom:6px;\">\n"
+            + "        <span class=\"label\" style=\"margin:0;\">Display Overlay &amp; Native DBLE Guard</span>\n"
+            + "        <span id=\"lblDbleLive\" class=\"sub\">DBLE --</span>\n"
             + "      </div>\n"
-            + "      <div class=\"label\">FFTB Sensitivity</div>\n"
             + "      <div class=\"row\">\n"
-            + "        <button data-set=\"fftbSensitivity\" data-val=\"0\">Strict</button>\n"
-            + "        <button data-set=\"fftbSensitivity\" data-val=\"1\">Balanced</button>\n"
-            + "        <button data-set=\"fftbSensitivity\" data-val=\"2\">VideoBlack</button>\n"
-            + "        <button data-set=\"fftbSensitivity\" data-val=\"3\">Aggressive</button>\n"
+            + "        <button id=\"btnHud\" data-k=\"hudEnabled\">TV HUD: ON</button>\n"
+            + "        <button id=\"btnBlockDble\" data-k=\"blockNativeDble\">Block Native DBLE: ON</button>\n"
             + "      </div>\n"
-            + "      <div class=\"label\" style=\"margin-top:8px;\">FFTB Fade-to-Black Time</div>\n"
-            + "      <div class=\"row\">\n"
-            + "        <button data-set=\"fftbFadeMode\" data-val=\"0\">Instant (0s)</button>\n"
-            + "        <button data-set=\"fftbFadeMode\" data-val=\"1\">Fast (0.5s)</button>\n"
-            + "        <button data-set=\"fftbFadeMode\" data-val=\"2\">Cinema (1.0s)</button>\n"
-            + "        <button data-set=\"fftbFadeMode\" data-val=\"3\">Slow (2.0s)</button>\n"
-            + "      </div>\n"
-            + "      <div class=\"label\" style=\"margin-top:8px;\">Subtitle Mask</div>\n"
-            + "      <div class=\"row\">\n"
-            + "        <button data-set=\"subtitleMaskPct\" data-val=\"0\">0%</button>\n"
-            + "        <button data-set=\"subtitleMaskPct\" data-val=\"8\">8%</button>\n"
-            + "        <button data-set=\"subtitleMaskPct\" data-val=\"14\">14%</button>\n"
-            + "        <button data-set=\"subtitleMaskPct\" data-val=\"20\">20%</button>\n"
-            + "      </div>\n"
+            + "      <div class=\"sub\" style=\"margin-top:4px;\">Automatically suppresses native projector DBLE (zero toast) if firmware re-enables it across picture modes or HDMI inputs.</div>\n"
+            + "    </div>\n"
             + "    </div>\n"
             + "    <div id=\"appMsg\" class=\"msg\"></div>\n"
             + "  </div>\n"
             + "</div>\n"
             + "<script>\n"
             + "let cfgState=null,frames=[],paused=false,scrubIdx=-1,telTimer=null,cfgTimer=null,recorder=null,recChunks=[];\n"
-            + "let animLuma=new Array(64).fill(0),animPeak=new Array(64).fill(0),lastTel=null,lowEndDragging=false,lowEndTimer=null;\n"
-            + "let editProf='sdr',followTv=true,eotfMode='eotf';\n"
+            + "let animLuma=new Array(64).fill(0),animPeak=new Array(64).fill(0),lastTel=null,lowEndDragging=false,lowEndTimer=null,kneeDragging=false,kneeTimer=null;\n"
+            + "let editProf='sdr',activeTab='sdr',followTv=true,eotfMode='eotf',scopeMode='hist';\n"
             + "const $=id=>document.getElementById(id);\n"
             + "function fmtSigned(v){v=Number(v)||0;return v>0?('+'+v):String(v);}\n"
             + "function setEotfMode(m){eotfMode=m;['eotf','toe','gamma'].forEach(k=>{const b=$('em_'+k);if(b)b.className=(k===m?'on':'');});}\n"
+            + "function setScopeMode(m){scopeMode=m;$('sm_hist').className=(m==='hist'?'on':'');$('sm_wave').className=(m==='wave'?'on':'');$('scopeTitle').textContent=(m==='wave')?'Live Luma Waveform (Teal=Density • Amber=PeakRGB • Dash=Knee/APL)':'Live Histogram & Active LUT (Teal=Luma • Amber=PeakRGB • Cyan=LUT)';}\n"
             + "function pKey(suffix){return (editProf==='hdr'?'hdr':'sdr')+suffix;}\n"
             + "function selectTab(p,fromFollow){\n"
-            + "  if(p==='hdr'||p==='sdr'){editProf=p;followTv=!!fromFollow;}\n"
+            + "  if(p==='global'){activeTab='global';followTv=false;}\n"
+            + "  else if(p==='hdr'||p==='sdr'){activeTab=p;editProf=p;followTv=!!fromFollow;}\n"
             + "  if(cfgState)renderCfg(cfgState);\n"
             + "}\n"
             + "function enableFollowTv(){\n"
             + "  followTv=true;\n"
             + "  const liveHdr=!!((lastTel&&lastTel.hdr)||(cfgState&&cfgState.telemetry&&cfgState.telemetry.hdr));\n"
             + "  editProf=liveHdr?'hdr':'sdr';\n"
+            + "  activeTab=editProf;\n"
             + "  if(cfgState)renderCfg(cfgState);\n"
             + "}\n"
             + "function showAuth(ok){\n"
@@ -1233,22 +1301,29 @@ public final class WebControlServer {
             + "function renderCfg(d){\n"
             + "  cfgState=d;const s=d.settings||{},t=d.telemetry||{},bypass=!!d.bypass;\n"
             + "  const liveHdr=!!((lastTel&&lastTel.hdr)||t.hdr);\n"
-            + "  if(followTv){editProf=liveHdr?'hdr':'sdr';}\n"
+            + "  if(followTv){editProf=liveHdr?'hdr':'sdr';activeTab=editProf;}\n"
+            + "  const isGlobal=(activeTab==='global');\n"
             + "  const pfx=editProf==='hdr'?'HDR10':'SDR';\n"
-            + "  for(let i=1;i<=6;i++)$('profTag'+i).textContent=pfx;\n"
-            + "  $('tabHdr').textContent='HDR10 Profile'+(liveHdr?' [ACTIVE]':'');$('tabHdr').className=editProf==='hdr'?'on':'';\n"
-            + "  $('tabSdr').textContent='SDR Profile'+(!liveHdr?' [ACTIVE]':'');$('tabSdr').className=editProf==='sdr'?'on':'';\n"
+            + "  for(let i=1;i<=5;i++)$('profTag'+i).textContent=pfx;\n"
+            + "  $('tabHdr').textContent='HDR10'+(liveHdr?' [ACTIVE]':'');$('tabHdr').className=(!isGlobal&&editProf==='hdr')?'on':'';\n"
+            + "  $('tabSdr').textContent='SDR'+(!liveHdr?' [ACTIVE]':'');$('tabSdr').className=(!isGlobal&&editProf==='sdr')?'on':'';\n"
+            + "  $('tabGlobal').className=isGlobal?'on':'';\n"
             + "  $('btnFollowTv').className=followTv?'on':'';\n"
-            + "  const diff=(editProf==='hdr')!==liveHdr;\n"
-            + "  $('tabNotice').classList.toggle('hidden',!diff);\n"
-            + "  if(diff)$('tabNotice').textContent='Editing '+pfx+' profile while projector is currently outputting '+(liveHdr?'HDR10':'SDR')+'.';\n"
+            + "  $('profilePane').classList.toggle('hidden',isGlobal);\n"
+            + "  $('globalPane').classList.toggle('hidden',!isGlobal);\n"
+            + "  const diff=!isGlobal&&((editProf==='hdr')!==liveHdr);\n"
+            + "  $('tabNotice').classList.toggle('hidden',!isGlobal&&!diff);\n"
+            + "  if(isGlobal){$('tabNotice').style.color='var(--cyan)';$('tabNotice').textContent='Global settings apply to both HDR10 and SDR profiles.';}\n"
+            + "  else if(diff){$('tabNotice').style.color='var(--amber)';$('tabNotice').textContent='Editing '+pfx+' profile while projector is currently outputting '+(liveHdr?'HDR10':'SDR')+'.';}\n"
             + "  $('hdrPeakBlock').classList.toggle('hidden',editProf!=='hdr');\n"
             + "  $('sdrCurveBlock').classList.toggle('hidden',editProf!=='sdr');\n"
+            + "  $('eotfModeBar').classList.toggle('hidden',editProf==='hdr');\n"
+            + "  if(editProf==='hdr'&&eotfMode!=='eotf'){setEotfMode('eotf');}\n"
             + "  $('kneeBlock').classList.toggle('hidden',editProf==='sdr'&&Number(s.sdrLutMode||0)===1);\n"
             + "  $('btnMaster').textContent='Engine: '+(s.enabled?'ON':'OFF');$('btnMaster').className=s.enabled?'on':'danger';\n"
             + "  $('btnBypass').textContent='A/B Bypass: '+(bypass?'BYPASSED':'OFF (ACTIVE)');$('btnBypass').className=bypass?'warn':'';\n"
-            + "  $('btnHud').textContent='TV HUD: '+(s.hudEnabled?'ON':'OFF');$('btnHud').className=s.hudEnabled?'on':'';\n"
-            + "  $('btnBlockDble').textContent='Block DBLE: '+(s.blockNativeDble?'ON':'OFF');$('btnBlockDble').className=s.blockNativeDble?'on':'';\n"
+            + "  $('btnHud').textContent='TV Top HUD: '+(s.hudEnabled?'ON':'OFF');$('btnHud').className=s.hudEnabled?'on':'';\n"
+            + "  $('btnBlockDble').textContent='Block Native DBLE: '+(s.blockNativeDble?'ON':'OFF');$('btnBlockDble').className=s.blockNativeDble?'on':'';\n"
             + "  $('btnScatterGuard').textContent='ANSI Scatter Guard: '+(s.opticalScatterGuardEnabled?'ON':'OFF');$('btnScatterGuard').className=s.opticalScatterGuardEnabled?'on':'';\n"
             + "  $('scatterOpts').classList.toggle('hidden',!s.opticalScatterGuardEnabled);\n"
             + "  const lutOn=!!s[pKey('LutCompensationEnabled')];\n"
@@ -1256,6 +1331,13 @@ public final class WebControlServer {
             + "  $('btnFftb').textContent='FFTB: '+(s.fftbEnabled?'ON':'OFF');$('btnFftb').className=s.fftbEnabled?'on':'';\n"
             + "  const le=s[pKey('LowEndLutLiftPct')]||0;\n"
             + "  if(!lowEndDragging){$('lowEndSlider').value=le;$('lblLowEnd').textContent=fmtSigned(le);}\n"
+            + "  const kMode=Number(s[pKey('KneeMode')]||0);\n"
+            + "  $('lblKneeMin').textContent=kMode===1?'25%':'55%';\n"
+            + "  $('lblKneeMax').textContent=kMode===1?'85%':'90%';\n"
+            + "  const sl=$('kneeSlider');\n"
+            + "  sl.min=kMode===1?'25':'55';sl.max=kMode===1?'85':'90';\n"
+            + "  const kn=s[pKey(kMode===1?'ManualKneeInputPct':'HighlightKneePct')]||(kMode===1?50:75);\n"
+            + "  if(!kneeDragging){sl.value=kn;$('lblKnee').textContent=kn+'%';}\n"
             + "  $('sldR').value=s.lowLaserRedTrimPct||0;$('lblR').textContent=fmtSigned(s.lowLaserRedTrimPct||0)+'%';\n"
             + "  $('sldG').value=s.lowLaserGreenTrimPct||0;$('lblG').textContent=fmtSigned(s.lowLaserGreenTrimPct||0)+'%';\n"
             + "  $('sldB').value=s.lowLaserBlueTrimPct||0;$('lblB').textContent=fmtSigned(s.lowLaserBlueTrimPct||0)+'%';\n"
@@ -1284,6 +1366,8 @@ public final class WebControlServer {
             + "  $('vLaser').textContent=t.blanked?'FFTB BLANKED (0)':(t.laser+' / '+t.ceil+' ('+lp+'%)');\n"
             + "  $('vLut').textContent=((t.gain||1).toFixed(2)+'x | Toe '+fmtSigned(t.lowEndLift||0));\n"
             + "  $('vFftb').textContent=(t.bypass?'BYPASS':t.fftb)+' | Trim '+t.trimBlend+'%';\n"
+            + "  const dl=$('lblDbleLive');if(dl)dl.textContent=dbTag+dbBlk;\n"
+            + "  const sl=$('lblScatterLive');if(sl)sl.textContent=(cfgState&&cfgState.settings&&cfgState.settings.opticalScatterGuardEnabled)?('Scatter: '+(t.scatterNits||0).toFixed(4)+' nits'):'OFF';\n"
             + "}\n"
             + "function drawLoop(){\n"
             + "  const cv=$('histCanvas'),ctx=cv.getContext('2d'),W=cv.width,H=cv.height;\n"
@@ -1295,33 +1379,67 @@ public final class WebControlServer {
             + "  ctx.save();ctx.setLineDash([4,4]);ctx.strokeStyle='rgba(148,163,184,0.22)';ctx.beginPath();ctx.moveTo(hx,hy+hh);ctx.lineTo(hx+hw,hy);ctx.stroke();ctx.restore();\n"
             + "  if(t){\n"
             + "    updateReadout(t);\n"
-            + "    const lh=t.lumaHist||[],ph=t.peakHist||[],lc=t.lutCurve||[];\n"
-            + "    const bw=hw/64;\n"
-            + "    const grad=ctx.createLinearGradient(0,hy,0,hy+hh);\n"
-            + "    grad.addColorStop(0,'rgba(37,211,182,0.92)');grad.addColorStop(1,'rgba(20,90,120,0.42)');\n"
-            + "    for(let i=0;i<64;i++){\n"
-            + "      const ty=Math.min(1,Math.sqrt((lh[i]||0)/350));\n"
-            + "      const tp=Math.min(1,Math.sqrt((ph[i]||0)/350));\n"
-            + "      animLuma[i]=paused?ty:(animLuma[i]+0.45*(ty-animLuma[i]));\n"
-            + "      animPeak[i]=paused?tp:(animPeak[i]+0.45*(tp-animPeak[i]));\n"
-            + "      const bh=animLuma[i]*hh;\n"
-            + "      ctx.fillStyle=grad;ctx.fillRect(hx+i*bw+0.5,hy+hh-bh,Math.max(1,bw-1.5),bh);\n"
-            + "    }\n"
-            + "    ctx.beginPath();ctx.strokeStyle='#FBBF24';ctx.lineWidth=1.7;\n"
-            + "    for(let i=0;i<64;i++){const px=hx+(i+0.5)*bw,py=hy+hh-animPeak[i]*hh;if(i===0)ctx.moveTo(px,py);else ctx.lineTo(px,py);}\n"
-            + "    ctx.stroke();\n"
-            + "    if(lc.length>=65){\n"
-            + "      ctx.beginPath();ctx.strokeStyle='#38BDF8';ctx.lineWidth=2.0;\n"
-            + "      for(let i=0;i<65;i++){const lx=hx+(i/64)*hw,ly=hy+hh-(Math.max(0,Math.min(4095,lc[i]||0))/4095)*hh;if(i===0)ctx.moveTo(lx,ly);else ctx.lineTo(lx,ly);}\n"
+            + "    if(scopeMode==='wave'){\n"
+            + "      ctx.font='9px monospace';ctx.fillStyle='#64748B';\n"
+            + "      [100,75,50,25,0].forEach(p=>{const gy=hy+hh-(p/100)*hh;ctx.fillText(p+'%',hx+2,Math.max(hy+9,gy-2));});\n"
+            + "      const wf=t.wf||'',wp=t.wfPeak||[];\n"
+            + "      const bw=hw/64,bh=hh/32;\n"
+            + "      if(wf.length>=2048){\n"
+            + "        for(let col=0;col<64;col++){\n"
+            + "          const cx=hx+col*bw,base=col*32;\n"
+            + "          for(let bin=0;bin<32;bin++){\n"
+            + "            const v=parseInt(wf[base+bin],16);\n"
+            + "            if(!v)continue;\n"
+            + "            const f=v/15;\n"
+            + "            ctx.fillStyle=f>0.65?('rgba(165,243,252,'+(0.35+0.55*f).toFixed(2)+')'):('rgba(37,211,182,'+(0.14+0.68*f).toFixed(2)+')');\n"
+            + "            ctx.fillRect(cx,hy+hh-(bin+1)*bh,bw+0.4,bh+0.4);\n"
+            + "          }\n"
+            + "        }\n"
+            + "      }\n"
+            + "      if(wp.length>=64){\n"
+            + "        ctx.beginPath();ctx.strokeStyle='#FBBF24';ctx.lineWidth=1.5;\n"
+            + "        for(let i=0;i<64;i++){const px=hx+(i+0.5)*bw,py=hy+hh-(Math.max(0,Math.min(255,wp[i]||0))/255)*hh;if(i===0)ctx.moveTo(px,py);else ctx.lineTo(px,py);}\n"
+            + "        ctx.stroke();\n"
+            + "      }\n"
+            + "      const hLine=(pct,col,lbl)=>{const ly=hy+hh-Math.max(0,Math.min(1,pct))*hh;ctx.save();ctx.setLineDash([4,3]);ctx.strokeStyle=col;ctx.beginPath();ctx.moveTo(hx,ly);ctx.lineTo(hx+hw,ly);ctx.stroke();ctx.restore();ctx.font='bold 9px monospace';ctx.fillStyle=col;ctx.fillText(lbl,hx+hw-62,Math.max(hy+9,ly-2));};\n"
+            + "      const aplCode=t.hdr?nitsToPq((t.apl||0)/100*(t.peakNits||170)):Math.pow(Math.max(0,t.apl||0)/100,1/2.2);\n"
+            + "      hLine(aplCode,'#38BDF8','APL '+(t.apl||0).toFixed(1)+'%');\n"
+            + "      hLine((t.p995||0)/100,'#F87171','P99.5 '+Math.round(t.p995||0)+'%');\n"
+            + "      if(!t.bypass&&!t.blanked&&t.lutComp&&(t.gain>1.02)&&(t.hdr||t.sdrLutMode===0)){\n"
+            + "        const cs=Math.max(1.0,t.codeScale||1.0),ek=(t.effKnee!=null?t.effKnee:0.75);\n"
+            + "        const dK=Math.min(1.0,ek/cs);\n"
+            + "        const kY=t.hdr?nitsToPq((t.peakNits||170)*Math.pow(dK,2.2)):dK;\n"
+            + "        hLine(kY,'#FBBF24','KNEE '+Math.round(kY*100)+'%');\n"
+            + "      }\n"
+            + "    }else{\n"
+            + "      const lh=t.lumaHist||[],ph=t.peakHist||[],lc=t.lutCurve||[];\n"
+            + "      const bw=hw/64;\n"
+            + "      const grad=ctx.createLinearGradient(0,hy,0,hy+hh);\n"
+            + "      grad.addColorStop(0,'rgba(37,211,182,0.92)');grad.addColorStop(1,'rgba(20,90,120,0.42)');\n"
+            + "      for(let i=0;i<64;i++){\n"
+            + "        const ty=Math.min(1,Math.sqrt((lh[i]||0)/350));\n"
+            + "        const tp=Math.min(1,Math.sqrt((ph[i]||0)/350));\n"
+            + "        animLuma[i]=paused?ty:(animLuma[i]+0.45*(ty-animLuma[i]));\n"
+            + "        animPeak[i]=paused?tp:(animPeak[i]+0.45*(tp-animPeak[i]));\n"
+            + "        const bh=animLuma[i]*hh;\n"
+            + "        ctx.fillStyle=grad;ctx.fillRect(hx+i*bw+0.5,hy+hh-bh,Math.max(1,bw-1.5),bh);\n"
+            + "      }\n"
+            + "      ctx.beginPath();ctx.strokeStyle='#FBBF24';ctx.lineWidth=1.7;\n"
+            + "      for(let i=0;i<64;i++){const px=hx+(i+0.5)*bw,py=hy+hh-animPeak[i]*hh;if(i===0)ctx.moveTo(px,py);else ctx.lineTo(px,py);}\n"
             + "      ctx.stroke();\n"
+            + "      if(lc.length>=65){\n"
+            + "        ctx.beginPath();ctx.strokeStyle='#38BDF8';ctx.lineWidth=2.0;\n"
+            + "        for(let i=0;i<65;i++){const lx=hx+(i/64)*hw,ly=hy+hh-(Math.max(0,Math.min(4095,lc[i]||0))/4095)*hh;if(i===0)ctx.moveTo(lx,ly);else ctx.lineTo(lx,ly);}\n"
+            + "        ctx.stroke();\n"
+            + "      }\n"
+            + "      const marks=[[t.apl,'#38BDF8','APL'],[t.p90,'#A78BFA','P90'],[t.p95,'#FBBF24','P95'],[t.p995,'#F87171','P99.5']];\n"
+            + "      ctx.font='bold 10px monospace';\n"
+            + "      marks.forEach(([v,c,lbl],idx)=>{\n"
+            + "        const mx=hx+Math.max(0,Math.min(100,v||0))/100*hw;\n"
+            + "        ctx.save();ctx.setLineDash([3,3]);ctx.strokeStyle=c;ctx.beginPath();ctx.moveTo(mx,hy);ctx.lineTo(mx,hy+hh);ctx.stroke();ctx.restore();\n"
+            + "        ctx.fillStyle=c;ctx.fillText(lbl,Math.min(hx+hw-34,mx+2),hy+12+(idx%2)*11);\n"
+            + "      });\n"
             + "    }\n"
-            + "    const marks=[[t.apl,'#38BDF8','APL'],[t.p90,'#A78BFA','P90'],[t.p95,'#FBBF24','P95'],[t.p995,'#F87171','P99.5']];\n"
-            + "    ctx.font='bold 10px monospace';\n"
-            + "    marks.forEach(([v,c,lbl],idx)=>{\n"
-            + "      const mx=hx+Math.max(0,Math.min(100,v||0))/100*hw;\n"
-            + "      ctx.save();ctx.setLineDash([3,3]);ctx.strokeStyle=c;ctx.beginPath();ctx.moveTo(mx,hy);ctx.lineTo(mx,hy+hh);ctx.stroke();ctx.restore();\n"
-            + "      ctx.fillStyle=c;ctx.fillText(lbl,Math.min(hx+hw-34,mx+2),hy+12+(idx%2)*11);\n"
-            + "    });\n"
             + "    ctx.fillStyle='rgba(10,15,24,0.88)';ctx.fillRect(hx,8,hw,38);\n"
             + "    ctx.font='bold 12px monospace';\n"
             + "    const lp=t.ceil>0?Math.round(100*t.laser/t.ceil):0;\n"
@@ -1377,59 +1495,100 @@ public final class WebControlServer {
             + "  const d=Math.pow(Math.min(1,ref/peakNits),1/2.2),o=sampleLut(d,c65,low16);\n"
             + "  return{ref:ref,y:peakNits*optL*Math.pow(o,2.2)};\n"
             + "}\n"
+            + "function solveShoulderOut(d,cs,effKnee){\n"
+            + "  const u=cs*d;\n"
+            + "  if(cs<=1.0005||u<=effKnee)return Math.max(0,Math.min(1,u));\n"
+            + "  const spanIn=cs-effKnee,spanOut=1.0-effKnee;\n"
+            + "  const tt=Math.max(0,Math.min(1,(u-effKnee)/spanIn));\n"
+            + "  const m=spanIn/spanOut;\n"
+            + "  return effKnee+spanOut*((m*tt)/(1+(m-1)*tt));\n"
+            + "}\n"
+            + "function evalPreviewCurve(x,isHdr,peakNits,optL,cs,effKnee,isDynGamma,toeVal){\n"
+            + "  const gDyn=isDynGamma?Math.max(1.45,Math.min(2.2,2.2-Math.log(Math.max(1,Math.pow(cs,2.2)))/Math.log(1/0.18))):2.2;\n"
+            + "  const evalPanel=d=>{const dp=applyToeOnly(d,toeVal);if(isDynGamma)return Math.pow(dp,gDyn/2.2);return solveShoulderOut(dp,cs,effKnee);};\n"
+            + "  if(!isHdr){const ref=Math.pow(x,2.2),o=evalPanel(x);return{ref:ref,y:optL*Math.pow(o,2.2)};}\n"
+            + "  const pq=pqNits(x),ref=Math.min(peakNits,pq),d=Math.pow(Math.min(1,ref/peakNits),1/2.2);\n"
+            + "  const o=evalPanel(d);return{ref:ref,y:peakNits*optL*Math.pow(o,2.2)};\n"
+            + "}\n"
             + "function drawEotf(t){\n"
+            + "  const pane=$('profilePane');if(pane&&pane.classList.contains('hidden'))return;\n"
             + "  const cv=$('eotfCanvas');if(!cv)return;\n"
             + "  const ctx=cv.getContext('2d'),W=cv.width,H=cv.height;\n"
             + "  ctx.fillStyle='#05080D';ctx.fillRect(0,0,W,H);\n"
             + "  const s=(cfgState&&cfgState.settings)?cfgState.settings:{};\n"
             + "  const live=!!(t&&t.running),isHdr=live?!!t.hdr:(editProf==='hdr');\n"
+            + "  const effMode=isHdr?'eotf':eotfMode;\n"
             + "  const bypass=!!(t&&t.bypass),blank=!!(t&&t.blanked);\n"
             + "  const peakNits=Math.max(50,(live?t.peakNits:s.measuredPeakNits)||170);\n"
             + "  const curSdrMode=live?(t.sdrLutMode||0):(s.sdrLutMode||0);\n"
+            + "  const isDynGamma=!isHdr&&curSdrMode===1;\n"
             + "  const optL=live?(blank?0:(bypass?1:(t.optRatio||1))):1;\n"
-            + "  const knee=live?(t.knee||75):(isHdr?(s.hdrHighlightKneePct||75):(s.sdrHighlightKneePct||75));\n"
+            + "  const kMode=Number(s[pKey('KneeMode')]||(live?(t.kneeMode||0):0));\n"
+            + "  const kVal=kneeDragging?Number($('kneeSlider').value):(kMode===1?Number(s[pKey('ManualKneeInputPct')]||50):Number(s[pKey('HighlightKneePct')]||75));\n"
+            + "  const csLive=live?Math.max(1.0,t.codeScale||1.0):1.0;\n"
+            + "  let effKnee=0.75,kneeX=1.0,manualClamped=false;\n"
+            + "  if(kMode===1){\n"
+            + "    const xIn=Math.max(0.25,Math.min(0.85,kVal/100));\n"
+            + "    const dIn=isHdr?Math.pow(Math.min(1,pqNits(xIn)/peakNits),1/2.2):xIn;\n"
+            + "    const rawK=csLive*dIn;\n"
+            + "    effKnee=Math.max(0.20,Math.min(0.92,rawK));\n"
+            + "    manualClamped=(csLive>1.005&&rawK>0.92);\n"
+            + "    const dEff=Math.min(1.0,effKnee/csLive);\n"
+            + "    kneeX=(csLive>1.005)?(isHdr?nitsToPq(peakNits*Math.pow(dEff,2.2)):dEff):xIn;\n"
+            + "  }else{\n"
+            + "    effKnee=Math.max(0.50,Math.min(0.92,kVal/100));\n"
+            + "    const dEff=Math.min(1.0,effKnee/csLive);\n"
+            + "    kneeX=isHdr?nitsToPq(peakNits*Math.pow(dEff,2.2)):dEff;\n"
+            + "  }\n"
+            + "  const ki=$('lblKneeInfo');\n"
+            + "  if(ki){\n"
+            + "    if(kMode===1){\n"
+            + "      ki.textContent=(csLive>1.02)?(manualClamped?('Manual target '+kVal+'% clamped to '+Math.round(kneeX*100)+'% input (prevents highlight clipping)'):('Manual roll-off starts right at '+Math.round(kneeX*100)+'% input'))\n"
+            + "        :('Manual target '+kVal+'% input (engages as laser dims)');\n"
+            + "    }else{\n"
+            + "      ki.textContent=(csLive>1.02)?('Adaptive headroom '+kVal+'% — live roll-off @ '+Math.round(kneeX*100)+'% input')\n"
+            + "        :('Adaptive headroom '+kVal+'% — auto-scales as laser dims');\n"
+            + "    }\n"
+            + "  }\n"
             + "  const toeVal=live?(lowEndDragging?Number($('lowEndSlider').value):(t.lowEndLift||0)):Number($('lowEndSlider').value||0);\n"
             + "  const px=42,py=38,pw=W-56,ph=H-72;\n"
             + "  ctx.strokeStyle='#172030';ctx.lineWidth=1;\n"
-            + "  const xMax=(eotfMode==='toe')?0.20:((eotfMode==='gamma')?0.95:1.0);\n"
-            + "  const xMin=(eotfMode==='gamma')?0.02:0.0;\n"
-            + "  const yLogMin=Math.log10(0.005),yLogMax=Math.log10((eotfMode==='toe'&&isHdr)?25:peakNits);\n"
+            + "  const xMax=(effMode==='toe')?0.20:((effMode==='gamma')?0.95:1.0);\n"
+            + "  const xMin=(effMode==='gamma')?0.02:0.0;\n"
+            + "  const yLogMin=Math.log10(0.005),yLogMax=Math.log10((effMode==='toe'&&isHdr)?25:peakNits);\n"
             + "  const normY=v=>{\n"
-            + "    if(eotfMode==='gamma'){\n"
+            + "    if(effMode==='gamma'){\n"
             + "      if(!isHdr)return Math.max(0,Math.min(1,(v-1.4)/1.6));\n"
             + "      return Math.max(0,Math.min(1,(v-25)/175));\n"
             + "    }\n"
             + "    if(isHdr)return Math.max(0,Math.min(1,(Math.log10(Math.max(0.005,v))-yLogMin)/(yLogMax-yLogMin)));\n"
-            + "    if(eotfMode==='toe')return Math.max(0,Math.min(1,(Math.pow(Math.max(0,v),1/2.2))/0.25));\n"
+            + "    if(effMode==='toe')return Math.max(0,Math.min(1,(Math.pow(Math.max(0,v),1/2.2))/0.25));\n"
             + "    return Math.max(0,Math.min(1,v));\n"
             + "  };\n"
-            + "  const yLabels=(eotfMode==='gamma')?(isHdr?[25,75,100,150,200]:[1.4,1.8,2.2,2.6,3.0])\n"
-            + "    :(isHdr?((eotfMode==='toe')?[0.01,0.1,1,10]:[0.01,0.1,1,10,100,peakNits]):((eotfMode==='toe')?[0,5,10,15,20,25]:[0,25,50,75,100]));\n"
+            + "  const yLabels=(effMode==='gamma')?(isHdr?[25,75,100,150,200]:[1.4,1.8,2.2,2.6,3.0])\n"
+            + "    :(isHdr?((effMode==='toe')?[0.01,0.1,1,10]:[0.01,0.1,1,10,100,peakNits]):((effMode==='toe')?[0,5,10,15,20,25]:[0,25,50,75,100]));\n"
             + "  ctx.font='10px monospace';\n"
             + "  yLabels.forEach(lbl=>{\n"
-            + "    const vNorm=(eotfMode==='gamma'||isHdr)?normY(lbl):(lbl/((eotfMode==='toe')?25:100));\n"
+            + "    const vNorm=(effMode==='gamma'||isHdr)?normY(lbl):(lbl/((effMode==='toe')?25:100));\n"
             + "    const gy=py+ph-vNorm*ph;\n"
             + "    ctx.strokeStyle='#172030';ctx.beginPath();ctx.moveTo(px,gy);ctx.lineTo(px+pw,gy);ctx.stroke();\n"
-            + "    ctx.fillStyle='#64748B';ctx.fillText(isHdr&&eotfMode!=='gamma'?(lbl>=1?(Math.round(lbl)+'n'):(lbl+'n')):(eotfMode==='gamma'?(isHdr?(lbl+'%'):lbl.toFixed(1)):(lbl+'%')),4,gy+3);\n"
+            + "    ctx.fillStyle='#64748B';ctx.fillText(isHdr&&effMode!=='gamma'?(lbl>=1?(Math.round(lbl)+'n'):(lbl+'n')):(effMode==='gamma'?(isHdr?(lbl+'%'):lbl.toFixed(1)):(lbl+'%')),4,gy+3);\n"
             + "  });\n"
-            + "  const xTicks=(eotfMode==='toe')?[0,0.05,0.10,0.15,0.20]:[0.10,0.25,0.50,0.75,0.95];\n"
+            + "  const xTicks=(effMode==='toe')?[0,0.05,0.10,0.15,0.20]:[0.10,0.25,0.50,0.75,0.95];\n"
             + "  xTicks.forEach(xv=>{\n"
             + "    const gx=px+((xv-xMin)/(xMax-xMin))*pw;\n"
             + "    ctx.strokeStyle='#172030';ctx.beginPath();ctx.moveTo(gx,py);ctx.lineTo(gx,py+ph);ctx.stroke();\n"
             + "    ctx.fillStyle='#64748B';ctx.fillText(Math.round(xv*100)+'%',Math.min(px+pw-24,gx-8),py+ph+12);\n"
             + "  });\n"
-            + "  if(eotfMode!=='toe'&&live&&!bypass&&!blank&&t.lutComp&&(t.gain>1.02)&&(isHdr||t.sdrLutMode===0)){\n"
-            + "    const cs=Math.max(1.0,t.codeScale||1.0);\n"
-            + "    const dKnee=Math.min(1.0,(knee/100)/cs);\n"
-            + "    const kneeX=isHdr?nitsToPq(peakNits*Math.pow(dKnee,2.2)):dKnee;\n"
-            + "    if(kneeX>=xMin&&kneeX<=xMax){\n"
-            + "      const kx=px+((kneeX-xMin)/(xMax-xMin))*pw;\n"
-            + "      ctx.save();ctx.setLineDash([3,3]);ctx.strokeStyle='rgba(251,191,36,0.55)';ctx.beginPath();ctx.moveTo(kx,py);ctx.lineTo(kx,py+ph);ctx.stroke();ctx.restore();\n"
-            + "      ctx.fillStyle='#FBBF24';ctx.fillText('KNEE '+Math.round(kneeX*100)+'%',Math.min(px+pw-60,kx+3),py+11);\n"
-            + "    }\n"
+            + "  const showKneeMark=effMode!=='toe'&&!isDynGamma&&!bypass&&!blank&&((live&&t.lutComp&&t.gain>1.02)||(kMode===1));\n"
+            + "  if(showKneeMark&&kneeX>=xMin&&kneeX<=xMax){\n"
+            + "    const kx=px+((kneeX-xMin)/(xMax-xMin))*pw;\n"
+            + "    const kActive=(live&&t.lutComp&&t.gain>1.02);\n"
+            + "    ctx.save();ctx.setLineDash([3,3]);ctx.strokeStyle=kActive?'rgba(251,191,36,0.75)':'rgba(251,191,36,0.35)';ctx.beginPath();ctx.moveTo(kx,py);ctx.lineTo(kx,py+ph);ctx.stroke();ctx.restore();\n"
+            + "    ctx.fillStyle='#FBBF24';ctx.fillText('KNEE '+Math.round(kneeX*100)+'%',Math.min(px+pw-60,kx+3),py+11);\n"
             + "  }\n"
             + "  const N=96,refArr=[],baseArr=[],liveArr=[];\n"
-            + "  const usePreview=(!live||lowEndDragging);\n"
+            + "  const usePreview=(!live||lowEndDragging||kneeDragging);\n"
             + "  for(let i=0;i<=N;i++){\n"
             + "    const x=xMin+(i/N)*(xMax-xMin);\n"
             + "    let rb,bl,lv;\n"
@@ -1439,12 +1598,12 @@ public final class WebControlServer {
             + "      else{const pq=Math.min(peakNits,pqNits(x)),d=Math.pow(pq/peakNits,1/2.2),dp=applyToeOnly(d,toeVal);rb=pq;bl=pq;lv=peakNits*Math.pow(dp,2.2);}\n"
             + "    }else{\n"
             + "      const b=evalCurve(x,isHdr,peakNits,optL,t.baseCurve,t.baseLow16,bypass);\n"
-            + "      const l=usePreview?evalCurve(applyToeOnly(x,toeVal),isHdr,peakNits,optL,t.baseCurve,t.baseLow16,bypass)\n"
+            + "      const l=usePreview?evalPreviewCurve(x,isHdr,peakNits,optL,csLive,effKnee,isDynGamma,toeVal)\n"
             + "        :evalCurve(x,isHdr,peakNits,optL,t.lutCurve,t.lutLow16,bypass);\n"
             + "      rb=b.ref;bl=b.y;lv=l.y;\n"
             + "    }\n"
             + "    const mapM=(v,rf)=>{\n"
-            + "      if(eotfMode==='gamma'){\n"
+            + "      if(effMode==='gamma'){\n"
             + "        if(!isHdr)return (x>0.005&&v>1e-7)?(Math.log(v)/Math.log(x)):2.2;\n"
             + "        return (rf>0.002)?(100*v/rf):100;\n"
             + "      }\n"
@@ -1492,6 +1651,8 @@ public final class WebControlServer {
             + "function nudgeProf(suf,d,lo,hi){if(!cfgState)return;const k=pKey(suf);const v=Math.max(lo,Math.min(hi,(cfgState.settings[k]||0)+d));const o={};o[k]=v;patch(o);}\n"
             + "function toggleProfLut(){if(!cfgState)return;const k=pKey('LutCompensationEnabled');const o={};o[k]=!cfgState.settings[k];patch(o);}\n"
             + "function setLowEnd(v){$('lowEndSlider').value=v;$('lblLowEnd').textContent=fmtSigned(v);const o={};o[pKey('LowEndLutLiftPct')]=v;patch(o);}\n"
+            + "function kneePatchKey(){const m=(cfgState&&cfgState.settings)?Number(cfgState.settings[pKey('KneeMode')]||0):0;return pKey(m===1?'ManualKneeInputPct':'HighlightKneePct');}\n"
+            + "function resetKnee(){const m=(cfgState&&cfgState.settings)?Number(cfgState.settings[pKey('KneeMode')]||0):0;const v=m===1?50:75;$('kneeSlider').value=v;$('lblKnee').textContent=v+'%';const o={};o[kneePatchKey()]=v;patch(o);}\n"
             + "function resetRgbTrim(){patch({lowLaserRedTrimPct:0,lowLaserGreenTrimPct:0,lowLaserBlueTrimPct:0});}\n"
             + "$('lowEndSlider').oninput=()=>{\n"
             + "  lowEndDragging=true;\n"
@@ -1500,6 +1661,13 @@ public final class WebControlServer {
             + "  clearTimeout(lowEndTimer);lowEndTimer=setTimeout(()=>{const o={};o[pKey('LowEndLutLiftPct')]=v;patch(o);},80);\n"
             + "};\n"
             + "$('lowEndSlider').onchange=()=>{lowEndDragging=false;clearTimeout(lowEndTimer);const o={};o[pKey('LowEndLutLiftPct')]=Number($('lowEndSlider').value);patch(o);};\n"
+            + "$('kneeSlider').oninput=()=>{\n"
+            + "  kneeDragging=true;\n"
+            + "  const v=Number($('kneeSlider').value);\n"
+            + "  $('lblKnee').textContent=v+'%';\n"
+            + "  clearTimeout(kneeTimer);kneeTimer=setTimeout(()=>{const o={};o[kneePatchKey()]=v;patch(o);},80);\n"
+            + "};\n"
+            + "$('kneeSlider').onchange=()=>{kneeDragging=false;clearTimeout(kneeTimer);const o={};o[kneePatchKey()]=Number($('kneeSlider').value);patch(o);};\n"
             + "[['sldR','lblR','lowLaserRedTrimPct'],['sldG','lblG','lowLaserGreenTrimPct'],['sldB','lblB','lowLaserBlueTrimPct']].forEach(([sid,lid,key])=>{\n"
             + "  $(sid).oninput=()=>$(lid).textContent=fmtSigned($(sid).value)+'%';\n"
             + "  $(sid).onchange=()=>{const o={};o[key]=Number($(sid).value);patch(o);};\n"

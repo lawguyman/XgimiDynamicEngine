@@ -10,25 +10,17 @@ package com.xgimi.dynamicengine;
  */
 public final class JointLaserGammaEngine {
 
-    private static final double HYSTERESIS_REL = 0.025; // ±2.5% optical deadband on steady shots
     private static final double HYSTERESIS_DYN_IRIS = 0.038;
     private static final double HYSTERESIS_FALLBACK = 0.045;
-    private static final double CUT_MIN_STEP_REL = 0.06; // Min relative change to trigger fast cut slew
 
-    private static final double TAU_UP_STEADY_MS = 260.0;
-    private static final double TAU_DOWN_STEADY_MS = 900.0;
+    private static final double TAU_UP_STEADY_MS = 300.0;
     private static final double TAU_DOWN_DYN_IRIS_MS = 1150.0;
-    private static final double TAU_UP_CUT_MS = 140.0;
-    private static final double TAU_DOWN_CUT_MS = 260.0;
     private static final long CUT_ACTIVE_WINDOW_MS = 650L;
+    private static final long CUT_EXIT_TAPER_MS = 200L;
 
     // Optional ANSI optical scatter guard constants
     private static final double SCOTOPIC_TARGET_NITS = 0.00070;
     private static final double OPTICAL_DRIFT_TOLERANCE = 0.12;
-
-    // C5 Part 2 Weber JND steady-shot rate limits (log-luminance per second)
-    private static final double MAX_LOG_SLEW_DOWN_PER_SEC = 0.22;
-    private static final double MAX_LOG_SLEW_UP_PER_SEC = 0.45;
 
     // Variance-adaptive anti-pump ring (40 frames @ 25 Hz ~= 1.6s)
     private static final int DEMAND_RING_SIZE = 40;
@@ -36,6 +28,59 @@ public final class JointLaserGammaEngine {
     // Static UI hold detector
     private static final double STATIC_DIFF_THRESH = 0.02;
     private static final long STATIC_HOLD_DELAY_MS = 2000L;
+
+    private static final class SpeedProfile {
+        final double steadyTauUp;
+        final double steadyTauDown;
+        final double cutTauUp;
+        final double cutTauDown;
+        final double steadyCapUp;
+        final double steadyCapDown;
+        final double cutCapUp;
+        final double cutCapDown;
+        final double baseHyst;
+        final double cutHyst;
+        final long reversalHoldMs;
+        final double cutMinStepRel;
+
+        SpeedProfile(double steadyTauUp, double steadyTauDown, double cutTauUp, double cutTauDown,
+                     double steadyCapUp, double steadyCapDown, double cutCapUp, double cutCapDown,
+                     double baseHyst, double cutHyst, long reversalHoldMs, double cutMinStepRel) {
+            this.steadyTauUp = steadyTauUp;
+            this.steadyTauDown = steadyTauDown;
+            this.cutTauUp = cutTauUp;
+            this.cutTauDown = cutTauDown;
+            this.steadyCapUp = steadyCapUp;
+            this.steadyCapDown = steadyCapDown;
+            this.cutCapUp = cutCapUp;
+            this.cutCapDown = cutCapDown;
+            this.baseHyst = baseHyst;
+            this.cutHyst = cutHyst;
+            this.reversalHoldMs = reversalHoldMs;
+            this.cutMinStepRel = cutMinStepRel;
+        }
+    }
+
+    private static final SpeedProfile PROFILE_LOW = new SpeedProfile(
+            450.0, 1350.0, 360.0, 540.0,
+            0.30, 0.15, 1.60, 1.10,
+            0.035, 0.015, 450L, 0.12);
+    private static final SpeedProfile PROFILE_MEDIUM = new SpeedProfile(
+            300.0, 950.0, 240.0, 380.0,
+            0.45, 0.22, 3.00, 2.00,
+            0.028, 0.012, 300L, 0.08);
+    private static final SpeedProfile PROFILE_HIGH = new SpeedProfile(
+            210.0, 700.0, 150.0, 250.0,
+            0.65, 0.32, 5.20, 3.40,
+            0.020, 0.008, 180L, 0.06);
+
+    private static SpeedProfile profileFor(int speed) {
+        switch (speed) {
+            case ConfigStore.TRANSITION_LOW: return PROFILE_LOW;
+            case ConfigStore.TRANSITION_HIGH: return PROFILE_HIGH;
+            default: return PROFILE_MEDIUM;
+        }
+    }
 
     public static final class StepResult {
         public int targetLaser;
@@ -62,6 +107,13 @@ public final class JointLaserGammaEngine {
     private int demandRingCount = 0;
     private long staticHoldStartMs = -1L;
 
+    // 3-frame median demand pre-filter & direction-reversal damping
+    private final double[] rawLRing = new double[3];
+    private int rawLPos = 0;
+    private int rawLCount = 0;
+    private int lastMoveDir = 0;
+    private long lastMoveMs = 0L;
+
     public void reset() {
         smoothedL = -1.0;
         lastTickMs = 0L;
@@ -71,6 +123,10 @@ public final class JointLaserGammaEngine {
         demandRingPos = 0;
         demandRingCount = 0;
         staticHoldStartMs = -1L;
+        rawLPos = 0;
+        rawLCount = 0;
+        lastMoveDir = 0;
+        lastMoveMs = 0L;
     }
 
     /** Derives intra-frame optical scatter fraction k_scatter from ANSI and Native On/Off contrast. */
@@ -193,6 +249,11 @@ public final class JointLaserGammaEngine {
         if (smoothedL < 0.0) {
             smoothedL = lRaw;
             lastTickMs = nowMs;
+            rawLRing[0] = lRaw;
+            rawLPos = 1;
+            rawLCount = 1;
+            lastMoveDir = 0;
+            lastMoveMs = 0L;
             staticHoldStartMs = (nonBlackFrame && !m.shotCutDetected && m.sceneDiffPct <= STATIC_DIFF_THRESH) ? nowMs : -1L;
             pushDemand(yDemand);
             return buildResult(lRaw, smoothedL, yDemand, bScatterNits, false, 0.0,
@@ -216,64 +277,120 @@ public final class JointLaserGammaEngine {
             staticHoldStartMs = -1L;
         }
 
-        // 4. 2-frame shot-cut confirmation + variance-adaptive anti-pump
-        double relDiff = (lRaw - smoothedL) / Math.max(0.01, smoothedL);
-        int dir = relDiff > CUT_MIN_STEP_REL ? 1 : (relDiff < -CUT_MIN_STEP_REL ? -1 : 0);
+        // 4. Transition Speed profile + 3-frame median demand pre-filter + 2-frame shot-cut confirmation
+        SpeedProfile sp = profileFor(cfg.transitionSpeed);
+        pushRawL(lRaw);
+        double lFiltered = computeFilteredRawL(lRaw, m.shotCutDetected || pendingCut || (nowMs < cutModeUntilMs));
+
+        double relDiffRaw = (lRaw - smoothedL) / Math.max(0.01, smoothedL);
+        int dirRaw = relDiffRaw > sp.cutMinStepRel ? 1 : (relDiffRaw < -sp.cutMinStepRel ? -1 : 0);
 
         if (pendingCut) {
-            if (dir == pendingCutDir && dir != 0) {
-                // Confirmed across 2 consecutive frames -> fast cut window + reset variance memory
+            if (dirRaw == pendingCutDir && dirRaw != 0) {
+                // Confirmed across 2 consecutive frames -> bounded fast cut window + reset variance/reversal state
                 cutModeUntilMs = nowMs + CUT_ACTIVE_WINDOW_MS;
                 demandRingCount = 0;
                 demandRingPos = 0;
+                lastMoveDir = 0;
+                lastMoveMs = 0L;
+                seedRawLRing(lRaw);
             }
             pendingCut = false;
             pendingCutDir = 0;
         }
-        if (m.shotCutDetected && dir != 0) {
+        if (m.shotCutDetected && dirRaw != 0) {
             pendingCut = true;
-            pendingCutDir = dir;
+            pendingCutDir = dirRaw;
         }
 
         pushDemand(yDemand);
         double antiPump = computeVarianceAntiPump();
-        boolean inCutWindow = (nowMs <= cutModeUntilMs);
+        boolean inCutWindow = (nowMs < cutModeUntilMs);
+        double cutBlend;
+        if (!inCutWindow) {
+            cutBlend = 0.0;
+        } else {
+            long remMs = cutModeUntilMs - nowMs;
+            cutBlend = (remMs >= CUT_EXIT_TAPER_MS) ? 1.0 : ((double) remMs / (double) CUT_EXIT_TAPER_MS);
+        }
 
-        // Adaptive hysteresis deadband on steady non-cut shots (widens for fallback or Dynamic Iris)
-        double baseHyst = !m.preLutCapture
-                ? HYSTERESIS_FALLBACK
-                : (dynIris ? HYSTERESIS_DYN_IRIS : HYSTERESIS_REL);
-        double effectiveHyst = baseHyst + 0.020 * antiPump;
-        double lEffectiveTarget = lRaw;
-        if (!inCutWindow && !pendingCut) {
-            if (Math.abs(relDiff) < effectiveHyst && lRaw < 0.995 && lRaw > effectiveFloor + 0.002) {
+        // Adaptive hysteresis deadband (kept active with smaller cutHyst even inside cut window)
+        double baseHyst = sp.baseHyst;
+        if (dynIris) baseHyst = Math.max(baseHyst, HYSTERESIS_DYN_IRIS);
+        if (!m.preLutCapture) baseHyst = Math.max(baseHyst, HYSTERESIS_FALLBACK);
+        double steadyHyst = baseHyst + 0.020 * antiPump;
+        double effectiveHyst = steadyHyst + cutBlend * (sp.cutHyst - steadyHyst);
+
+        double lTargetEval = (cutBlend > 0.0 || pendingCut) ? lRaw : lFiltered;
+        double relDiff = (lTargetEval - smoothedL) / Math.max(0.01, smoothedL);
+        double lEffectiveTarget = lTargetEval;
+        if (!pendingCut && Math.abs(relDiff) < effectiveHyst
+                && lTargetEval < 0.995 && lTargetEval > effectiveFloor + 0.002) {
+            lEffectiveTarget = smoothedL;
+        } else if (cutBlend <= 0.0 && !pendingCut && lastMoveDir != 0) {
+            int reqDir = (lTargetEval > smoothedL) ? 1 : (lTargetEval < smoothedL ? -1 : 0);
+            if (reqDir == -lastMoveDir
+                    && (nowMs - lastMoveMs) < sp.reversalHoldMs
+                    && Math.abs(relDiff) < effectiveHyst * 2.0
+                    && lTargetEval < 0.995 && lTargetEval > effectiveFloor + 0.002) {
                 lEffectiveTarget = smoothedL;
             }
         }
 
-        // 5. Perceptual log-domain temporal slew + Weber JND steady rate limiter
-        double tauDownBase = dynIris ? TAU_DOWN_DYN_IRIS_MS : TAU_DOWN_STEADY_MS;
+        // 5. Perceptual log-domain temporal slew (ALWAYS bounded, smoothly tapered out of cut window)
+        double steadyTauDown = dynIris ? Math.max(sp.steadyTauDown, TAU_DOWN_DYN_IRIS_MS) : sp.steadyTauDown;
         if (!staticHold && Math.abs(lEffectiveTarget - smoothedL) > 1e-4) {
+            double prevSmoothed = smoothedL;
             boolean goingUp = lEffectiveTarget > smoothedL;
-            double tauUp = inCutWindow ? TAU_UP_CUT_MS : (TAU_UP_STEADY_MS + 440.0 * antiPump);
-            double tauDown = inCutWindow ? TAU_DOWN_CUT_MS : (tauDownBase + 1600.0 * antiPump);
+            double tauUp = (sp.steadyTauUp + 440.0 * antiPump * (1.0 - cutBlend)) * (1.0 - cutBlend)
+                    + sp.cutTauUp * cutBlend;
+            double tauDown = (steadyTauDown + 1600.0 * antiPump * (1.0 - cutBlend)) * (1.0 - cutBlend)
+                    + sp.cutTauDown * cutBlend;
             double tau = goingUp ? tauUp : tauDown;
             double alpha = 1.0 - Math.exp(-dtMs / tau);
             double logCur = Math.log(Math.max(0.003, smoothedL));
             double logTgt = Math.log(Math.max(0.003, lEffectiveTarget));
             double deltaLog = alpha * (logTgt - logCur);
-            if (!inCutWindow) {
-                double dtSec = dtMs / 1000.0;
-                deltaLog = clamp(deltaLog,
-                        -MAX_LOG_SLEW_DOWN_PER_SEC * dtSec,
-                        MAX_LOG_SLEW_UP_PER_SEC * dtSec);
-            }
+            double maxLogUp = sp.steadyCapUp + cutBlend * (sp.cutCapUp - sp.steadyCapUp);
+            double maxLogDown = sp.steadyCapDown + cutBlend * (sp.cutCapDown - sp.steadyCapDown);
+            double dtSec = dtMs / 1000.0;
+            deltaLog = clamp(deltaLog, -maxLogDown * dtSec, maxLogUp * dtSec);
             smoothedL = Math.exp(logCur + deltaLog);
             smoothedL = clamp(smoothedL, effectiveFloor, 1.0);
+            if (Math.abs((smoothedL - prevSmoothed) / Math.max(0.01, prevSmoothed)) > 0.002) {
+                lastMoveDir = (smoothedL > prevSmoothed) ? 1 : -1;
+                lastMoveMs = nowMs;
+            }
         }
 
         return buildResult(lRaw, smoothedL, yDemand, bScatterNits, inCutWindow, antiPump,
                 subtitleOnlyBlack, staticHold, dynIris, safeCeiling, safeFloor, isHdr, cfg);
+    }
+
+    private void pushRawL(double lRaw) {
+        rawLRing[rawLPos] = lRaw;
+        rawLPos = (rawLPos + 1) % 3;
+        if (rawLCount < 3) {
+            rawLCount++;
+        }
+    }
+
+    private void seedRawLRing(double lRaw) {
+        rawLRing[0] = lRaw;
+        rawLRing[1] = lRaw;
+        rawLRing[2] = lRaw;
+        rawLPos = 0;
+        rawLCount = 3;
+    }
+
+    private double computeFilteredRawL(double lRaw, boolean bypassMedian) {
+        if (bypassMedian || rawLCount <= 1) return lRaw;
+        if (rawLCount == 2) return 0.5 * (rawLRing[0] + rawLRing[1]);
+        double a = rawLRing[0], b = rawLRing[1], c = rawLRing[2];
+        if (a > b) { double t = a; a = b; b = t; }
+        if (b > c) { double t = b; b = c; c = t; }
+        if (a > b) { b = a; }
+        return b;
     }
 
     private void pushDemand(double yDemand) {
@@ -340,10 +457,13 @@ public final class JointLaserGammaEngine {
                 cfg.lutCompEnabled(isHdr),
                 maxGain,
                 cfg.highlightKneePct(isHdr) / 100.0,
-                cfg.shadowExpansion(isHdr),
+                ConfigStore.SHADOW_OFF,
                 isHdr,
                 cfg.lowEndLutLiftPct(isHdr),
-                isHdr ? ConfigStore.SDR_LUT_KNEE_COMP : cfg.sdrLutMode
+                isHdr ? ConfigStore.SDR_LUT_KNEE_COMP : cfg.sdrLutMode,
+                cfg.kneeMode(isHdr),
+                cfg.manualKneeInputPct(isHdr) / 100.0,
+                cfg.measuredPeakNits
         );
 
         StepResult out = new StepResult();

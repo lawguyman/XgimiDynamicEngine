@@ -63,9 +63,9 @@ public final class OverlayController {
     private Button pBtnLutComp;
     private Button pBtnSdrCurve;
     private Button pBtnKnee;
-    private Button pBtnShadow;
     private Button pBtnLowEndLift;
     private Button pBtnLaserCurve;
+    private Button pBtnTransitionSpeed;
     private Button pBtnScatterGuard;
     private Button pBtnIrisMode;
     private Button pBtnTrimRed;
@@ -402,17 +402,9 @@ public final class OverlayController {
             });
             pBtnKnee = makePanelBtn(uiCtx, v -> {
                 ConfigStore.Settings cfg = config.load();
-                int[] knees = { 65, 75, 85 };
+                int[] knees = { 55, 60, 65, 70, 75, 80, 85, 90 };
                 if (panelTargetHdr) cfg.hdrHighlightKneePct = nextInCycle(cfg.hdrHighlightKneePct, knees);
                 else cfg.sdrHighlightKneePct = nextInCycle(cfg.sdrHighlightKneePct, knees);
-                config.save(cfg);
-                callback.onConfigChanged();
-                refreshPanelLabels();
-            });
-            pBtnShadow = makePanelBtn(uiCtx, v -> {
-                ConfigStore.Settings cfg = config.load();
-                if (panelTargetHdr) cfg.hdrShadowExpansion = (cfg.hdrShadowExpansion + 1) % 4;
-                else cfg.sdrShadowExpansion = (cfg.sdrShadowExpansion + 1) % 4;
                 config.save(cfg);
                 callback.onConfigChanged();
                 refreshPanelLabels();
@@ -429,6 +421,13 @@ public final class OverlayController {
             pBtnLaserCurve = makePanelBtn(uiCtx, v -> {
                 ConfigStore.Settings cfg = config.load();
                 cfg.laserCurveMode = (cfg.laserCurveMode + 1) % 3;
+                config.save(cfg);
+                callback.onConfigChanged();
+                refreshPanelLabels();
+            });
+            pBtnTransitionSpeed = makePanelBtn(uiCtx, v -> {
+                ConfigStore.Settings cfg = config.load();
+                cfg.transitionSpeed = (cfg.transitionSpeed + 1) % 3;
                 config.save(cfg);
                 callback.onConfigChanged();
                 refreshPanelLabels();
@@ -503,8 +502,8 @@ public final class OverlayController {
 
             Button[] btns = {
                     pBtnEngine, pBtnBypass, pBtnProfile,
-                    pBtnFloor, pBtnStrength, pBtnLutComp, pBtnSdrCurve, pBtnKnee, pBtnShadow, pBtnLowEndLift,
-                    pBtnLaserCurve, pBtnScatterGuard, pBtnIrisMode, pBtnTrimRed, pBtnTrimGreen, pBtnTrimBlue,
+                    pBtnFloor, pBtnStrength, pBtnLutComp, pBtnSdrCurve, pBtnKnee, pBtnLowEndLift,
+                    pBtnLaserCurve, pBtnTransitionSpeed, pBtnScatterGuard, pBtnIrisMode, pBtnTrimRed, pBtnTrimGreen, pBtnTrimBlue,
                     pBtnFftb, pBtnFftbFade, pBtnHud, pBtnBlockDble, pBtnClose
             };
             for (Button b : btns) {
@@ -595,11 +594,10 @@ public final class OverlayController {
         pBtnSdrCurve.setVisibility(panelTargetHdr ? View.GONE : View.VISIBLE);
         pBtnKnee.setText(String.format(Locale.US, "%s Highlight Knee: %d%%",
                 tag, cfg.highlightKneePct(panelTargetHdr)));
-        pBtnShadow.setText(tag + " Shadow Detail: "
-                + ConfigStore.shadowLabel(cfg.shadowExpansion(panelTargetHdr)));
         pBtnLowEndLift.setText(tag + " Low-End LUT Lift: "
                 + ConfigStore.lowEndLutLabel(cfg.lowEndLutLiftPct(panelTargetHdr)));
         pBtnLaserCurve.setText("Global Laser Curve: " + ConfigStore.laserCurveLabel(cfg.laserCurveMode));
+        pBtnTransitionSpeed.setText("Transition: " + ConfigStore.transitionSpeedLabel(cfg.transitionSpeed));
         pBtnScatterGuard.setText("ANSI Scatter Guard: " + (cfg.opticalScatterGuardEnabled ? "ON" : "OFF"));
         pBtnScatterGuard.setTextColor(Color.parseColor(cfg.opticalScatterGuardEnabled ? "#4ADE80" : "#F1F5F9"));
         pBtnIrisMode.setText(String.format(Locale.US, "Iris Profile: %s (%d:%d)",

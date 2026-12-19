@@ -8,6 +8,8 @@ import java.util.Arrays;
  */
 public final class FrameMetrics {
     public static final int HIST_BINS = 64;
+    public static final int WF_COLS = 64;
+    public static final int WF_BINS = 32;
 
     public boolean valid;
     public boolean pixelExact;
@@ -29,6 +31,8 @@ public final class FrameMetrics {
     public double p995PeakRgbPct;       // 99.5th percentile of max(R,G,B)
     public final int[] lumaHist64 = new int[HIST_BINS];     // Per-mille 0..1000
     public final int[] peakRgbHist64 = new int[HIST_BINS];  // Per-mille 0..1000
+    public final byte[] wfDensity = new byte[WF_COLS * WF_BINS]; // Column-major [col*32+bin], 0..15
+    public final int[] wfPeakRgb64 = new int[WF_COLS];           // 0..255 max(R,G,B) per column
     public double darkFraction;         // Fraction with luma <= 32
     public double nearBlackDetailFrac;  // Fraction in shadow-detail band (18..56)
     public double highlightFraction;    // Fraction with luma >= 192
@@ -75,6 +79,8 @@ public final class FrameMetrics {
         p995PeakRgbPct = 0.0;
         Arrays.fill(lumaHist64, 0);
         Arrays.fill(peakRgbHist64, 0);
+        Arrays.fill(wfDensity, (byte) 0);
+        Arrays.fill(wfPeakRgb64, 0);
         darkFraction = 0.0;
         nearBlackDetailFrac = 0.0;
         highlightFraction = 0.0;
@@ -116,6 +122,8 @@ public final class FrameMetrics {
         c.p995PeakRgbPct = p995PeakRgbPct;
         System.arraycopy(lumaHist64, 0, c.lumaHist64, 0, HIST_BINS);
         System.arraycopy(peakRgbHist64, 0, c.peakRgbHist64, 0, HIST_BINS);
+        System.arraycopy(wfDensity, 0, c.wfDensity, 0, WF_COLS * WF_BINS);
+        System.arraycopy(wfPeakRgb64, 0, c.wfPeakRgb64, 0, WF_COLS);
         c.darkFraction = darkFraction;
         c.nearBlackDetailFrac = nearBlackDetailFrac;
         c.highlightFraction = highlightFraction;

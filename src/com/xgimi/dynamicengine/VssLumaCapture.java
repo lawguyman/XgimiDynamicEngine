@@ -127,6 +127,8 @@ public final class VssLumaCapture implements AutoCloseable {
     private final int[] curGridRgb = new int[GRID_SIZE];
     private final int[] hist256 = new int[256];
     private final int[] histPeakRgb256 = new int[256];
+    private final int[] wfCounts = new int[FrameMetrics.WF_COLS * FrameMetrics.WF_BINS];
+    private final int[] wfColMaxRgb = new int[FrameMetrics.WF_COLS];
 
     private final float[] curRgbHist = new float[64];
     private final float[] prevRgbHist = new float[64];
@@ -519,6 +521,8 @@ public final class VssLumaCapture implements AutoCloseable {
 
         Arrays.fill(hist256, 0);
         Arrays.fill(histPeakRgb256, 0);
+        Arrays.fill(wfCounts, 0);
+        Arrays.fill(wfColMaxRgb, 0);
         Arrays.fill(curRgbHist, 0f);
         Arrays.fill(curLuma16, 0f);
         Arrays.fill(blkSumY, 0);
@@ -547,6 +551,9 @@ public final class VssLumaCapture implements AutoCloseable {
                 hist256[y]++;
                 int pxMax = r > g ? (r > b ? r : b) : (g > b ? g : b);
                 histPeakRgb256[pxMax]++;
+                int wfCol = col >> 1;
+                wfCounts[(wfCol << 5) | (y >> 3)]++;
+                if (pxMax > wfColMaxRgb[wfCol]) wfColMaxRgb[wfCol] = pxMax;
                 curRgbHist[(LUT_RGB_Q4[r] << 4) | (LUT_RGB_Q4[g] << 2) | LUT_RGB_Q4[b]] += 1f;
                 curLuma16[LUT_LUMA_Q16[y]] += 1f;
                 int bIdx = bRow + (col >> 3);
@@ -711,6 +718,19 @@ public final class VssLumaCapture implements AutoCloseable {
                 out.lumaHist64[bIdx] = (int) Math.round((ySum * 1000.0) / sampleCount);
                 out.peakRgbHist64[bIdx] = (int) Math.round((pSum * 1000.0) / sampleCount);
             }
+
+            int colSamples = Math.max(1, (eblEndRow - eblStartRow) * 2);
+            int wfTotal = FrameMetrics.WF_COLS * FrameMetrics.WF_BINS;
+            for (int wIdx = 0; wIdx < wfTotal; wIdx++) {
+                int wc = wfCounts[wIdx];
+                if (wc == 0) {
+                    out.wfDensity[wIdx] = 0;
+                } else {
+                    int q = (int) Math.ceil(15.0 * Math.sqrt(Math.min(1.0, (wc * 3.0) / colSamples)));
+                    out.wfDensity[wIdx] = (byte) Math.max(1, Math.min(15, q));
+                }
+            }
+            System.arraycopy(wfColMaxRgb, 0, out.wfPeakRgb64, 0, FrameMetrics.WF_COLS);
 
             out.linearAplPct = linSum / sampleCount;
             out.meanCieLStar = lstarSum / sampleCount;
