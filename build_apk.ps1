@@ -1,7 +1,7 @@
 $ErrorActionPreference = "Stop"
 
 $ProjDir = "c:\Users\Steven\Downloads\hisense_pq_apks\XgimiDynamicEngine"
-$OutApk  = "c:\Users\Steven\Downloads\hisense_pq_apks\XgimiDynamicEngine-v1.5.1.apk"
+$OutApk  = "c:\Users\Steven\Downloads\hisense_pq_apks\XgimiDynamicEngine-v1.5.2.apk"
 $SdkDir  = "C:\Users\Steven\AppData\Local\Android\Sdk"
 $BtDir   = "$SdkDir\build-tools\32.0.0"
 $AndroidJar = "$SdkDir\platforms\android-32\android.jar"

@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    Installs XGIMI Dynamic Engine v1.5.1 on XGIMI Titan Noir, removes legacy EBL app
+    Installs XGIMI Dynamic Engine v1.5.2 on XGIMI Titan Noir, removes legacy EBL app
     if present, grants overlay & Android 14 restricted accessibility permissions,
     enables and verifies RemoteHotkeyService, and launches the app.
 
@@ -18,7 +18,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$EngineApk = Join-Path $ScriptDir "XgimiDynamicEngine-v1.5.1.apk"
+$EngineApk = Join-Path $ScriptDir "XgimiDynamicEngine-v1.5.2.apk"
 
 function Find-Adb {
     $cmd = Get-Command "adb.exe" -ErrorAction SilentlyContinue
@@ -62,7 +62,7 @@ function Test-HotkeyBound {
 }
 
 Write-Host "============================================================" -ForegroundColor Cyan
-Write-Host "  XGIMI Dynamic Engine v1.5.1 (Titan Noir) - Installer" -ForegroundColor Cyan
+Write-Host "  XGIMI Dynamic Engine v1.5.2 (Titan Noir) - Installer" -ForegroundColor Cyan
 Write-Host "============================================================" -ForegroundColor Cyan
 Write-Host ""
 
