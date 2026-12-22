@@ -1,12 +1,31 @@
-# XGIMI Dynamic Engine (`v1.6.0`) — XGIMI Titan Noir
+# XGIMI Dynamic Engine (`v1.7.0`) — XGIMI Titan Noir
 
-Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardware Dynamic Gamma LUT (`0..4095`)**, **immediate Fade-to-Black (FFTB) laser blackout**, **independent SDR & HDR10 profiles**, and a **3-Tab LAN Web Remote (`HDR10` / `SDR` / `Global`) with Live Histogram & Luma Waveform Video and Interactive EOTF/Gamma Graph** for the **XGIMI Titan Noir** (`H0063` / MediaTek MT9655 / Android 14).
+Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardware Dynamic Gamma LUT (`0..4095`)**, **immediate Fade-to-Black (FFTB) laser blackout**, **4 independent picture profiles (`SDR`, `HDR10`, `HDR10+`, `Dolby Vision`)**, **native Dolby Vision DM4 screen-size/gain sync**, and a **LAN Web Remote with Live Histogram & Luma Waveform Video and Interactive EOTF/Gamma Graph** for the **XGIMI Titan Noir** (`H0063` / MediaTek MT9655 / Android 14).
 
 - **100% RAM-only hardware writes** — zero flash/NVRAM wear (`bSave=false` laser writes and pure RAM `disp_set_gamma_curve` 256-pt LUT writes). Disabling, bypassing, or uninstalling restores 100% factory laser and neutral identity LUT.
 - **No Shizuku or root required** — runs natively as a foreground Android service and survives reboots cleanly.
 - **One-click Windows installer & uninstaller included** (`Install.bat` / `Uninstall.bat`).
 
 ---
+
+## What's New (`v1.7.0`)
+
+- **4 Independent Picture Profiles (`SDR` / `HDR10` / `HDR10+` / `Dolby Vision`) + Native Dolby Vision DM4 Sync:** Dedicated tabs keep Look, Constant/Dynamic Toe, Adaptive/Manual Knee, LUT Compensation, and 3 Iris-aware Presets completely independent per signal format. Automatically syncs **Screen Size & Gain** straight into Dolby Vision's DM4 `Tmax` tone mapper (`IGmTvManager` TX 73–77), adds a **Dolby Vision Picture Mode** switcher (`Bright` / `Dark (Soft)` / `Custom`), and uses a gentler adaptive knee for dynamic HDR (`HDR10+` / `Dolby Vision`) so highlights aren't double-compressed.
+- **Photometric Screen Size + Gain + Iris Baseline:** Configure **Screen Size (`100"`–`200"`)**, **Screen Gain (`0.60`–`1.50`)**, and **Projector Iris** using measured Titan Noir ISO lumens (`f/2.0: 3,481 lm`, `f/3.0: 3,008 lm`, `Dynamic Iris: 2,900 lm`, `f/4.0: 2,620 lm`, `f/5.5: 1,830 lm`, `f/7.0: 811 lm`) in the **General** tab. Physical motorized iris control (`IGmTvManager` TX 199/200) moves the projector's iris ring directly and two-way syncs with projector Settings.
+- **H0063 Calibrated Optical Curve (`33.4%..100%`):** Matched `DynamicLutSolver.laserToOptical()` directly to the Titan Noir Max's real optical dimming range from `H0063/whitebalance/tempcoeff.json` + live RGB DAC sweep, keeping `L × G = 1.00` physically invariant in dark SDR/HDR10 scenes instead of over-boosting with `8×` gain.
+- **Dedicated Presets (3 Slots per Profile, 12 Total) + Constant/Dynamic Toe + Reordered Web Remote & Optional PIN:** Save/rename 3 presets each for `SDR`, `HDR10`, `HDR10+`, and `Dolby Vision` (each storing Iris F-stop, Look, Toe Mode & Level, and Highlight Knee), toggle **Shadow Toe** between **Constant** and **Dynamic (Dark Scenes)**, and enjoy **no PIN by default** with an optional **4–8 digit custom PIN Lock** card at the top of the page. Web Remote order: **Engine ON/OFF + A/B + Display & Reset** → **Web Remote PIN Lock** → **Setup & Tools** (defaults to `General` Screen Size/Gain/Iris) → **Picture Profiles** (with `Auto-Follow`) → **Fade-to-Black (FFTB) & Subtitles** → collapsed **Advanced & Diagnostics**.
+- **Guided First-Time Titan Noir Installer (`SystemUITuner.apk1`):** `Install.bat` now auto-downloads Android Platform-Tools (ADB) if missing, downloads `SystemUITuner_362-release.apk` renamed to **`SystemUITuner.apk1`** (since XGIMI's file manager won't open `.apk`), copies it to your FAT32/exFAT USB stick, guides enabling Network ADB on port `5555`, then installs the app and grants all overlay/Android 14 Accessibility permissions automatically.
+
+## What's New (`v1.6.2`)
+
+- **Progressive-disclosure Web Remote UI:** Starts with plain-English general status, **Engine ON/OFF**, **A/B App vs Stock**, and quick presets at the top; specific curve/FFTB/display options and advanced hardware calibration, EOTF/gamma graph, and live Histogram/Waveform scopes expand cleanly inside collapsible drawers.
+- **Glossary tab:** Added a searchable, plain-English **Glossary** tab explaining what every control does to the picture and when to adjust it.
+- **True App vs Stock A/B compare:** Switching to **Stock** restores factory laser/LUT and enables native **DBLE + HDR Dynamic Tone Mapping** (`IGmTvManager` TX 174) while pausing DBLE suppression and engine writes; switching back to **App** turns both **DBLE** and **Dynamic Tone Mapping** off and resumes dynamic control.
+
+## What's New (`v1.6.1`)
+
+- **Uninstaller PowerShell 5.1 fix:** Wrapped `am stopservice` and ADB shell probes in `Invoke-AdbIgnoreErr` in `Uninstall-XgimiTitanNoir.ps1` (and `Install-XgimiTitanNoir.ps1`) so stderr from an already-stopped or unexported service never aborts uninstall on Windows PowerShell 5.1.
+- **Dynamic ELF `VSSCapture` dependency staging:** Replaced the hardcoded 13-library list in `VssLumaCapture` with a pure-Java ELF32/ELF64 `DT_NEEDED` transitive walker across `/vendor`, `/odm`, `/system_ext`, `/system`, `/apex/com.android.vndk.*`, and `/apex/com.android.runtime/*/bionic` (skipping public NDK/system libraries), plus real `<clinit>` `dlopen` error capture and `ClassLoader` reset on `UnsatisfiedLinkError` so different Titan Noir firmware builds never fail silently with `No implementation found for nativeVssInit()`.
 
 ## What's New (`v1.6.0`)
 
@@ -56,25 +75,30 @@ Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardwa
 
 ## One-Click Installation (Windows)
 
-### Before You Run the Installer (1 Minute)
-1. **On your XGIMI Titan Noir projector:**
-   - Go to **Settings -> System -> About** and click **Android TV OS Build** 7 times to unlock Developer Options.
-   - Go to **Settings -> System -> Developer options** and turn **ON** **USB debugging** (and **Wireless debugging** if shown).
-   - Note your projector's IP address in **Settings -> Network & Internet**.
-2. **On your Windows PC:**
-   - Ensure your PC is on the same LAN as the projector and **ADB** (`adb.exe`) is available on `PATH` (or placed in the unzipped installer folder).
+Stock XGIMI Titan Noir Max firmware hides Developer Options and its file manager **won't open `.apk` files** (they must be renamed to **`.apk1`**). **`Install.bat` handles everything automatically**, including first-time Network ADB setup via SystemUI Tuner.
 
 ### Install Steps
-1. Download and **unzip** `XgimiDynamicEngine-v1.6.0-InstallPackage.zip`.
+1. Download and **unzip** `XgimiDynamicEngine-v1.7.0-InstallPackage.zip`.
 2. Double-click **`Install.bat`** (or run `.\Install-XgimiTitanNoir.ps1` in PowerShell).
-3. Enter your Titan Noir's **IP address** when prompted (and accept **"Allow USB debugging?"** on the projector).
-4. The script automatically removes any legacy `com.xgimi.eblcontrol`, installs **`XgimiDynamicEngine-v1.6.0.apk`**, grants **`SYSTEM_ALERT_WINDOW`** + Android 14 package/UID **`ACCESS_RESTRICTED_SETTINGS`**, enables **`RemoteHotkeyService`**, and launches the app.
+3. If `adb.exe` isn't installed on your PC, the script offers to download **Google Android Platform-Tools** (~8 MB) automatically.
+4. Enter your Titan Noir's IP address (found in **Settings → Network & Internet**).
+5. **If Network ADB (port `5555`) is not yet enabled**, the script automatically:
+   - Downloads **SystemUI Tuner (`v362`)** from [zacharee/Tweaker](https://github.com/zacharee/Tweaker/releases/download/362/SystemUITuner_362-release.apk) and saves it as **`SystemUITuner.apk1`**.
+   - Detects your removable **FAT32 or exFAT USB stick** and copies `SystemUITuner.apk1` to it.
+   - Walks you through opening **`SystemUITuner.apk1`** in the projector's **File Manager → Package installer** (allow Unknown sources if asked), then opening **SystemUI Tuner** and tapping **OK** to enable USB debugging (which turns on Network ADB on port `5555` and persists across reboots).
+   - Retries connecting to `<PROJECTOR_IP>:5555` once you press **Enter**.
+6. Once connected, the script automatically removes any legacy `com.xgimi.eblcontrol`, installs **`XgimiDynamicEngine-v1.7.0.apk`**, grants **`SYSTEM_ALERT_WINDOW`** + Android 14 package/UID **`ACCESS_RESTRICTED_SETTINGS`**, enables and verifies **`RemoteHotkeyService`** (Accessibility hotkeys), and launches the app.
+7. Toggle **Engine: ON** on the projector, or open **`http://<PROJECTOR_IP>:8787`** on your phone/tablet (**no PIN required by default**; add an optional custom 4–8 digit PIN anytime under **Web Remote PIN Lock** at the top of the page).
 
-### Manual ADB Install (Optional)
+> **Security heads-up:** Stock Titan Noir firmware does not check ADB keys on port `5555`, so anyone on your local network can get a shell with no prompt. **Never port-forward TCP port `5555` on your router.** Credit for the `.apk1` + SystemUI Tuner Network ADB method goes to the **Lumen OS** project (Play 6 install guide).
+
+### Manual First-Time ADB & Install (Optional)
+1. Download `https://github.com/zacharee/Tweaker/releases/download/362/SystemUITuner_362-release.apk`, rename it to **`SystemUITuner.apk1`**, copy it to a **FAT32 or exFAT USB stick**, install it via **File Manager → Package installer**, open **SystemUI Tuner**, and tap **OK** to turn on USB debugging (enables Network ADB on port `5555`).
+2. Run:
 ```powershell
 adb connect <PROJECTOR_IP>:5555
 adb -s <PROJECTOR_IP>:5555 uninstall com.xgimi.eblcontrol
-adb -s <PROJECTOR_IP>:5555 install -r XgimiDynamicEngine-v1.6.0.apk
+adb -s <PROJECTOR_IP>:5555 install -r XgimiDynamicEngine-v1.7.0.apk
 adb -s <PROJECTOR_IP>:5555 shell appops set com.xgimi.dynamicengine SYSTEM_ALERT_WINDOW allow
 adb -s <PROJECTOR_IP>:5555 shell appops set com.xgimi.dynamicengine ACCESS_RESTRICTED_SETTINGS allow
 adb -s <PROJECTOR_IP>:5555 shell settings put secure enabled_accessibility_services com.xgimi.dynamicengine/com.xgimi.dynamicengine.RemoteHotkeyService
@@ -108,13 +132,13 @@ adb -s <PROJECTOR_IP>:5555 shell am start -n com.xgimi.dynamicengine/.MainActivi
 | **FFTB Blackout** | Global | `ON` / `OFF`, Sensitivity, Fade (`Instant (0s)`, `Fast (0.5s)`, `Cinema (1.0s)`, `Slow (2.0s)`) | `ON / Video Black / Cinema (1.0s)` | Blanks laser on pure-black frames (40 Hz timed fade or instant) and wakes cleanly on content/subtitles. |
 | **ANSI Scatter Guard** | Global | `OFF` / `ON`, Iris (`f/2.0..f/7.0`, `Dynamic Iris`) | `OFF` (`f/7.0`) | Optional intra-scene optical scatter floor guard & Dynamic Iris coordination with live scatter-nit telemetry. |
 | **Block Native DBLE** | Global | `ON` / `OFF` | `ON` | Auto-disables projector native DBLE (`TX 174/172`, zero toast) if firmware turns it back on across modes/inputs. |
-| **Web Remote** | Global | `ON` / `OFF`, Rotate PIN | `ON` | 3-tab LAN Web App (`HDR10` / `SDR` / `Global` at `http://<PROJECTOR_IP>:8787`, PIN shown in TV app & Overlay) with Live **Histogram / Waveform** video, EOTF/Gamma Graph, and full controls. |
+| **Web Remote** | Global | `ON` / `OFF`, Optional 4–8 digit PIN | `ON` (no PIN) | LAN Web App (`General` / `HDR10` / `SDR` / `Presets` / `Glossary` at `http://<PROJECTOR_IP>:8787`) with Live **Histogram / Waveform**, EOTF/Gamma Graph, **TV Top HUD**, **Reset to Default**, and optional custom PIN lock. |
 
 ---
 
 ## Building & Testing from Source
 
-- Run JDK 17 desktop unit tests (`DynamicEngineUnitTests`: **160 checks** covering presets and backup, the output thread, separate Brighten/Dim speeds, LUT math, Dynamic Gamma, Manual Input Knee, Low-End LUT Lift, white-point normalized RGB trim, inverse LUT builder, PQ EOTF, Transition Speed & anti-pump/reversal-hold/median-filter logic, pure-black FFTB hold exemption, 4-phase FFTB & all 4 timed fades, optional ANSI scatter guard & Dynamic Iris, 16:9 unmasking, subtitle gain cap, capture-loss recovery, `64×32` Luma Waveform, native DBLE config/telemetry, and 3-tab Web HTTP API).
+- Run JDK 17 desktop unit tests (`DynamicEngineUnitTests`: **208 checks** covering H0063 optical curve calibration, physical iris mapping, Dynamic Toe & Iris presets, optional custom PIN lock & `/api/reset`, presets and backup, the output thread, separate Brighten/Dim speeds, LUT math, Dynamic Gamma, Manual Input Knee, Low-End LUT Lift, white-point normalized RGB trim, inverse LUT builder, PQ EOTF, Transition Speed & anti-pump/reversal-hold/median-filter logic, pure-black FFTB hold exemption, 4-phase FFTB & all 4 timed fades, optional ANSI scatter guard & Dynamic Iris, 16:9 unmasking, subtitle gain cap, capture-loss recovery, `64×32` Luma Waveform, native DBLE config/telemetry, and Web HTTP API).
 - Build signed APK cleanly with `.\build_apk.ps1` (uses `aapt2`, `javac`, `d8`, `zipalign`, `apksigner`).
 
 ---
