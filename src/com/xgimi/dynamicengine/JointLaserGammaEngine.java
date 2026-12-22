@@ -31,7 +31,7 @@ public final class JointLaserGammaEngine {
     private static final double STATIC_SETTLED_REL = 0.08; // Only freeze once the laser is this close to target
 
     // Subtitle-only gain cap easing (never steps the LUT in one frame)
-    private static final double SUBTITLE_MAX_GAIN = 3.0;
+    private static final double SUBTITLE_MAX_GAIN = 1.85;
     private static final double SUBTITLE_CAP_IN_MS = 400.0;
     private static final double SUBTITLE_CAP_OUT_MS = 1500.0; // Longer than the gap between most lines
 
@@ -113,6 +113,7 @@ public final class JointLaserGammaEngine {
     private int demandRingCount = 0;
     private long staticHoldStartMs = -1L;
     private boolean staticHoldLatched = false;
+    private boolean configJustChanged = false;
     private double subtitleCapBlend = 0.0; // 0 = normal max gain, 1 = fully capped
 
     // 3-frame median demand pre-filter & direction-reversal damping
@@ -134,6 +135,7 @@ public final class JointLaserGammaEngine {
     private boolean rampStaticHold;
     private boolean rampDynIris;
     private boolean rampHdr;
+    private int rampHdrType;
     private int rampCeiling;
     private int rampFloorLaser;
     private ConfigStore.Settings rampCfg;
@@ -150,11 +152,23 @@ public final class JointLaserGammaEngine {
         demandRingCount = 0;
         staticHoldStartMs = -1L;
         staticHoldLatched = false;
+        configJustChanged = false;
         subtitleCapBlend = 0.0;
         rawLPos = 0;
         rawLCount = 0;
         lastMoveDir = 0;
         lastMoveMs = 0L;
+    }
+
+    /** Releases static UI hold and bypasses deadband/median lag for the next step after a user setting change. */
+    public synchronized void releaseStaticHold() {
+        staticHoldLatched = false;
+        staticHoldStartMs = -1L;
+        lastMoveDir = 0;
+        lastMoveMs = 0L;
+        rawLCount = 0;
+        rawLPos = 0;
+        configJustChanged = true;
     }
 
     /** Derives intra-frame optical scatter fraction k_scatter from ANSI and Native On/Off contrast. */
@@ -172,17 +186,31 @@ public final class JointLaserGammaEngine {
             int ceilingLaser,
             ConfigStore.Settings cfg
     ) {
+        return step(m, nowMs, isHdr,
+                isHdr ? XgimiHardwareBridge.HDR_TYPE_HDR10 : XgimiHardwareBridge.HDR_TYPE_SDR,
+                ceilingLaser, cfg);
+    }
+
+    public synchronized StepResult step(
+            FrameMetrics m,
+            long nowMs,
+            boolean isHdr,
+            int hdrType,
+            int ceilingLaser,
+            ConfigStore.Settings cfg
+    ) {
         int safeCeiling = Math.max(XgimiHardwareBridge.FINE_MIN_LASER,
                 Math.min(XgimiHardwareBridge.FINE_MAX_LASER, ceilingLaser));
         boolean scatterGuardOn = cfg.opticalScatterGuardEnabled;
         boolean dynIris = scatterGuardOn && (cfg.irisMode == ConfigStore.IRIS_DYNAMIC);
 
+        int profile = ConfigStore.profileForSignal(isHdr, hdrType);
         int safeFloor = Math.max(XgimiHardwareBridge.FINE_MIN_LASER,
-                Math.min(safeCeiling, cfg.dimmingFloor(isHdr)));
-        double floorRatio = DynamicLutSolver.laserToOptical(safeFloor, safeCeiling, cfg.laserCurveMode);
+                Math.min(safeCeiling, cfg.dimmingFloor(profile)));
         if (dynIris) {
-            floorRatio = Math.max(floorRatio, 0.045);
+            safeFloor = Math.min(safeCeiling, Math.max(safeFloor, 45));
         }
+        double floorRatio = DynamicLutSolver.laserToOptical(safeFloor, safeCeiling, cfg.laserCurveMode);
 
         rampActive = false;
         if (m == null || !m.valid) {
@@ -203,7 +231,7 @@ public final class JointLaserGammaEngine {
                     ? Math.min(250.0, (double) (nowMs - lastTickMs)) : 40.0);
             lastTickMs = nowMs;
             return buildResult(1.0, smoothedL, 1.0, 0.0, false, 0.0, subtitleCapBlend, false, dynIris,
-                    safeCeiling, safeFloor, isHdr, cfg);
+                    safeCeiling, safeFloor, isHdr, hdrType, cfg);
         }
 
         // 1. Linearize pre-LUT scene stats (PQ normalized to measuredPeakNits in HDR10, gamma 2.2 in SDR)
@@ -212,13 +240,16 @@ public final class JointLaserGammaEngine {
         double yP95 = pctToLinear(m.p95LumaPct, isHdr, cfg.measuredPeakNits);
         double yP995 = pctToLinear(m.p995LumaPct, isHdr, cfg.measuredPeakNits);
 
-        // Peak-RGB chroma headroom excess protection (zero change on neutral scenes)
+        // Peak-RGB chroma headroom excess protection (stronger in HDR10 to protect bright speculars;
+        // gentler in SDR so small saturated accents never drag dark-scene floors up)
         double yP95Peak = (m.p95PeakRgbPct > 0.0)
                 ? pctToLinear(m.p95PeakRgbPct, isHdr, cfg.measuredPeakNits) : yP95;
         double yP995Peak = (m.p995PeakRgbPct > 0.0)
                 ? pctToLinear(m.p995PeakRgbPct, isHdr, cfg.measuredPeakNits) : yP995;
-        double yP95Eff = yP95 + 0.55 * Math.max(0.0, yP95Peak - yP95);
-        double yP995Eff = yP995 + 0.45 * Math.max(0.0, yP995Peak - yP995);
+        double p95ChromaW = isHdr ? 0.55 : 0.18;
+        double p995ChromaW = isHdr ? 0.45 : 0.20;
+        double yP95Eff = yP95 + p95ChromaW * Math.max(0.0, yP95Peak - yP95);
+        double yP995Eff = yP995 + p995ChromaW * Math.max(0.0, yP995Peak - yP995);
 
         double yMass = isHdr
                 ? (0.55 * yApl + 0.45 * yP90)
@@ -226,21 +257,25 @@ public final class JointLaserGammaEngine {
 
         double yDemand;
         double yFullScale;
-        switch (cfg.dimmingStrength(isHdr)) {
+        switch (cfg.dimmingStrength(profile)) {
             case ConfigStore.STRENGTH_SUBTLE:
                 yDemand = 0.55 * yMass + 0.30 * yP95Eff + 0.15 * yP995Eff;
                 yFullScale = 0.30;
                 break;
             case ConfigStore.STRENGTH_DEEP:
                 yDemand = 0.85 * yMass + 0.15 * yP95Eff;
-                if (m.bimodalScore > 0.14 && yP995Eff > 0.40) {
+                if (isHdr && yP995Eff > 0.30) {
+                    yDemand += 0.10 * (yP995Eff - 0.30);
+                } else if (m.bimodalScore > 0.14 && yP995Eff > 0.40) {
                     yDemand += 0.025 * yP995Eff;
                 }
                 yFullScale = 0.20;
                 break;
             default: // STRENGTH_CINEMA
                 yDemand = 0.72 * yMass + 0.28 * yP95Eff;
-                if (m.bimodalScore > 0.12 && yP995Eff > 0.35) {
+                if (isHdr && yP995Eff > 0.30) {
+                    yDemand += 0.14 * (yP995Eff - 0.30);
+                } else if (m.bimodalScore > 0.12 && yP995Eff > 0.35) {
                     yDemand += 0.05 * yP995Eff;
                 }
                 yFullScale = 0.24;
@@ -257,13 +292,19 @@ public final class JointLaserGammaEngine {
         }
 
         // Map linear demand -> normalized optical ratio L_raw in [effectiveFloor, 1.0]
+        // Continuous screen/look aggressiveness modulation from calibrated maxLinearGain:
+        // smaller/higher-gain/Dark -> higher exponent (0.67, deeper dimming);
+        // larger/lower-gain/f7/Bright -> lower exponent (0.44, gentler/brighter laser);
+        // neutral at legacy default maxLinearGain=6.0 (~0.58).
+        double aggr = clamp01((cfg.maxLinearGain(profile) - 2.8) / 5.2);
+        double powExp = isHdr ? (0.44 + 0.23 * aggr) : (0.62 + 0.30 * aggr);
         double norm = clamp01(yDemand / yFullScale);
-        double lRaw = effectiveFloor + (1.0 - effectiveFloor) * Math.pow(norm, 0.58);
+        double lRaw = effectiveFloor + (1.0 - effectiveFloor) * Math.pow(norm, powExp);
         lRaw = clamp(lRaw, effectiveFloor, 1.0);
 
         // Optional ANSI intra-frame optical scatter guard (computed every frame for telemetry;
         // clamps lRaw ONLY when cfg.opticalScatterGuardEnabled == true).
-        double wEff = Math.max(40.0, cfg.measuredPeakNits) * (safeCeiling / 1000.0);
+        double wEff = Math.max(15.0, cfg.measuredPeakNits) * (safeCeiling / 1000.0);
         double kScatter = computeIntraFrameScatterCoeff(cfg.nativeContrastRatio, cfg.ansiContrastRatio);
         double bScatterNits = kScatter * (yApl * wEff);
         if (scatterGuardOn) {
@@ -292,7 +333,7 @@ public final class JointLaserGammaEngine {
             staticHoldLatched = false;
             subtitleCapBlend = subtitleOnlyBlack ? 1.0 : 0.0;
             return buildResult(lRaw, smoothedL, yDemand, bScatterNits, false, 0.0,
-                    subtitleCapBlend, false, dynIris, safeCeiling, safeFloor, isHdr, cfg);
+                    subtitleCapBlend, false, dynIris, safeCeiling, safeFloor, isHdr, hdrType, cfg);
         }
 
         double dtMs = (lastTickMs > 0L)
@@ -318,10 +359,12 @@ public final class JointLaserGammaEngine {
         }
 
         // 4. Transition Speed profile + 3-frame median demand pre-filter + 2-frame shot-cut confirmation
+        boolean cfgBypass = configJustChanged;
+        configJustChanged = false;
         SpeedProfile spUp = profileFor(cfg.brightenSpeed);
         SpeedProfile spDown = profileFor(cfg.dimSpeed);
         pushRawL(lRaw);
-        double lFiltered = computeFilteredRawL(lRaw, m.shotCutDetected || pendingCut || (nowMs < cutModeUntilMs));
+        double lFiltered = computeFilteredRawL(lRaw, m.shotCutDetected || pendingCut || (nowMs < cutModeUntilMs) || cfgBypass);
 
         double relDiffRaw = (lRaw - smoothedL) / Math.max(0.01, smoothedL);
         int dirRaw = relDiffRaw > spUp.cutMinStepRel ? 1 : (relDiffRaw < -spDown.cutMinStepRel ? -1 : 0);
@@ -358,7 +401,9 @@ public final class JointLaserGammaEngine {
 
         double relDiff = (lTargetEval - smoothedL) / Math.max(0.01, smoothedL);
         double lEffectiveTarget = lTargetEval;
-        if (!pendingCut && Math.abs(relDiff) < effectiveHyst
+        if (cfgBypass) {
+            lEffectiveTarget = lRaw;
+        } else if (!pendingCut && Math.abs(relDiff) < effectiveHyst
                 && lTargetEval < 0.995 && lTargetEval > effectiveFloor + 0.002) {
             lEffectiveTarget = smoothedL;
         } else if (cutBlend <= 0.0 && !pendingCut && lastMoveDir != 0) {
@@ -382,6 +427,7 @@ public final class JointLaserGammaEngine {
         rampStaticHold = staticHold;
         rampDynIris = dynIris;
         rampHdr = isHdr;
+        rampHdrType = hdrType;
         rampCeiling = safeCeiling;
         rampFloorLaser = safeFloor;
         rampCfg = cfg;
@@ -442,7 +488,7 @@ public final class JointLaserGammaEngine {
 
     private StepResult rampResult(long nowMs) {
         return buildResult(rampRawL, smoothedL, rampDemandY, rampScatterNits, nowMs < cutModeUntilMs, rampAntiPump,
-                subtitleCapBlend, rampStaticHold, rampDynIris, rampCeiling, rampFloorLaser, rampHdr, rampCfg);
+                subtitleCapBlend, rampStaticHold, rampDynIris, rampCeiling, rampFloorLaser, rampHdr, rampHdrType, rampCfg);
     }
     private void advanceSubtitleCap(boolean subtitleOnlyBlack, double dtMs) {
         subtitleCapBlend = clamp01(subtitleCapBlend
@@ -504,7 +550,7 @@ public final class JointLaserGammaEngine {
         if (!isHdr) {
             return Math.pow(norm, 2.2);
         }
-        double peak = Math.max(50.0, (double) measuredPeakNits);
+        double peak = Math.max(15.0, (double) measuredPeakNits);
         return Math.min(1.0, VssLumaCapture.pqCodeToNits(norm) / peak);
     }
 
@@ -521,31 +567,38 @@ public final class JointLaserGammaEngine {
             int ceilingLaser,
             int floorLaser,
             boolean isHdr,
+            int hdrType,
             ConfigStore.Settings cfg
     ) {
         int laser = DynamicLutSolver.opticalToLaser(smoothedL, ceilingLaser, floorLaser, cfg.laserCurveMode);
         double appliedL = DynamicLutSolver.laserToOptical(laser, ceilingLaser, cfg.laserCurveMode);
 
-        double maxGain = cfg.maxLinearGain(isHdr);
+        int profile = ConfigStore.profileForSignal(isHdr, hdrType);
+        double maxGain = cfg.maxLinearGain(profile);
         if (dynIris) {
             maxGain = Math.min(maxGain, 4.5);
         }
         if (subtitleCapBlend > 0.0 && maxGain > SUBTITLE_MAX_GAIN) {
-            maxGain = maxGain * Math.pow(SUBTITLE_MAX_GAIN / maxGain, subtitleCapBlend);
+            double effectiveMax = Math.min(maxGain, 1.0 / Math.max(0.003, appliedL));
+            if (effectiveMax > SUBTITLE_MAX_GAIN) {
+                maxGain = effectiveMax * Math.pow(SUBTITLE_MAX_GAIN / effectiveMax, subtitleCapBlend);
+            }
         }
 
         DynamicLutSolver.Result lutRes = DynamicLutSolver.solve(
                 appliedL,
-                cfg.lutCompEnabled(isHdr),
+                cfg.lutCompEnabled(profile),
                 maxGain,
-                cfg.highlightKneePct(isHdr) / 100.0,
+                cfg.highlightKneePct(profile) / 100.0,
                 ConfigStore.SHADOW_OFF,
                 isHdr,
-                cfg.lowEndLutLiftPct(isHdr),
+                cfg.lowEndLutLiftPct(profile),
                 isHdr ? ConfigStore.SDR_LUT_KNEE_COMP : cfg.sdrLutMode,
-                cfg.kneeMode(isHdr),
-                cfg.manualKneeInputPct(isHdr) / 100.0,
-                cfg.measuredPeakNits
+                cfg.kneeMode(profile),
+                cfg.manualKneeInputPct(profile) / 100.0,
+                cfg.measuredPeakNits,
+                cfg.toeMode(profile),
+                XgimiHardwareBridge.isDynamicHdrFormat(hdrType)
         );
 
         StepResult out = new StepResult();

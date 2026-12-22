@@ -63,30 +63,37 @@ public final class DynamicLutSolver {
         return out;
     }
 
+    /**
+     * Exact H0063 (Titan Noir Max) normalized optical output at FINE_MIN_LASER=3 relative to 1000,
+     * derived from /mnt/vendor/xgimiconfig/H0063/whitebalance/tempcoeff.json and live RGB DAC sweep
+     * ([712,426,561] at 1000 -> [344,164,229] at 3, true lasing threshold [179,58,79]).
+     */
+    public static final double TITAN_NOIR_OPTICAL_FLOOR = 0.334;
+
+    public static double opticalFloorForCurve(int curveMode) {
+        switch (curveMode) {
+            case ConfigStore.LASER_CURVE_LINEAR: return 0.380;
+            case ConfigStore.LASER_CURVE_DEEP_DIODE: return 0.280;
+            default: return TITAN_NOIR_OPTICAL_FLOOR;
+        }
+    }
+
     /** Maps a hardware laser command [3..ceilingLaser] to true normalized optical output. */
     public static double laserToOptical(int laser, int ceilingLaser, int curveMode) {
-        int safeCeiling = Math.max(XgimiHardwareBridge.FINE_MIN_LASER, ceilingLaser);
-        double c = clamp((double) laser / (double) safeCeiling, 0.001, 1.0);
-        if (curveMode == ConfigStore.LASER_CURVE_LINEAR) {
-            return c;
-        }
-        double knee = (curveMode == ConfigStore.LASER_CURVE_DEEP_DIODE) ? 0.18 : 0.14;
-        double alpha = (curveMode == ConfigStore.LASER_CURVE_DEEP_DIODE) ? 0.38 : 0.22;
-        if (c >= knee) {
-            return c;
-        }
-        double roll = 1.0 - alpha * (1.0 - c / knee);
-        return clamp(c * roll, 0.0015, 1.0);
+        int safeCeiling = Math.max(XgimiHardwareBridge.FINE_MIN_LASER,
+                Math.min(XgimiHardwareBridge.FINE_MAX_LASER, ceilingLaser));
+        int safeLaser = Math.max(0, Math.min(safeCeiling, laser));
+        double lMin = opticalFloorForCurve(curveMode);
+        double absLaser = lMin + (1.0 - lMin) * ((double) safeLaser / (double) XgimiHardwareBridge.FINE_MAX_LASER);
+        double absCeil = lMin + (1.0 - lMin) * ((double) safeCeiling / (double) XgimiHardwareBridge.FINE_MAX_LASER);
+        return clamp(absLaser / Math.max(1e-6, absCeil), 0.003, 1.0);
     }
 
     /** Inverts laserToOptical via binary search so commanded laser matches desired optical light. */
     public static int opticalToLaser(double targetOptical, int ceilingLaser, int floorLaser, int curveMode) {
-        int safeCeiling = Math.max(XgimiHardwareBridge.FINE_MIN_LASER, ceilingLaser);
+        int safeCeiling = Math.max(XgimiHardwareBridge.FINE_MIN_LASER,
+                Math.min(XgimiHardwareBridge.FINE_MAX_LASER, ceilingLaser));
         int safeFloor = Math.max(XgimiHardwareBridge.FINE_MIN_LASER, Math.min(safeCeiling, floorLaser));
-        if (curveMode == ConfigStore.LASER_CURVE_LINEAR) {
-            int l = (int) Math.round(clamp(targetOptical, 0.0, 1.0) * safeCeiling);
-            return Math.max(safeFloor, Math.min(safeCeiling, l));
-        }
         double tgt = clamp(targetOptical, laserToOptical(safeFloor, safeCeiling, curveMode), 1.0);
         int lo = safeFloor;
         int hi = safeCeiling;
@@ -189,6 +196,53 @@ public final class DynamicLutSolver {
             double manualKneeInputNorm,
             int measuredPeakNits
     ) {
+        return solve(opticalLevelL, compEnabled, maxLinearGain, kneeNorm, shadowExpand,
+                isHdr, lowEndLutLiftPct, sdrLutMode, kneeMode, manualKneeInputNorm,
+                measuredPeakNits, ConfigStore.TOE_MODE_CONSTANT);
+    }
+
+    /**
+     * Solves the exact 256-point 12-bit LUT supporting Adaptive/Manual knee and
+     * Constant (all scenes) vs. Dynamic (dark scenes only) shadow toe shaping.
+     */
+    public static Result solve(
+            double opticalLevelL,
+            boolean compEnabled,
+            double maxLinearGain,
+            double kneeNorm,
+            int shadowExpand,
+            boolean isHdr,
+            int lowEndLutLiftPct,
+            int sdrLutMode,
+            int kneeMode,
+            double manualKneeInputNorm,
+            int measuredPeakNits,
+            int toeMode
+    ) {
+        return solve(opticalLevelL, compEnabled, maxLinearGain, kneeNorm, shadowExpand,
+                isHdr, lowEndLutLiftPct, sdrLutMode, kneeMode, manualKneeInputNorm,
+                measuredPeakNits, toeMode, false);
+    }
+
+    /**
+     * Solves the exact 256-point 12-bit LUT with optional Dolby Vision / HDR10+ upstream
+     * dynamic tone-mapping highlight protection (gentler/higher adaptive knee).
+     */
+    public static Result solve(
+            double opticalLevelL,
+            boolean compEnabled,
+            double maxLinearGain,
+            double kneeNorm,
+            int shadowExpand,
+            boolean isHdr,
+            int lowEndLutLiftPct,
+            int sdrLutMode,
+            int kneeMode,
+            double manualKneeInputNorm,
+            int measuredPeakNits,
+            int toeMode,
+            boolean isDynamicHdr
+    ) {
         double safeL = clamp(opticalLevelL, 0.003, 1.0);
         double safeMaxGain = clamp(maxLinearGain, 1.0, 12.0);
         double knee = clamp(kneeNorm, 0.50, 0.92);
@@ -199,8 +253,13 @@ public final class DynamicLutSolver {
             return new Result(buildIdentityLut(), safeL, 1.0, 1.0, 1.0, true);
         }
 
+        double toeScale = (toeMode == ConfigStore.TOE_MODE_DYNAMIC)
+                ? clamp((1.0 - safeL) * 2.0, 0.0, 1.0)
+                : 1.0;
+        double lowLiftCoeff = (safeLowLift / 20.0) * 0.65 * toeScale;
+
         double linearGain = Math.min(safeMaxGain, 1.0 / safeL);
-        if (linearGain < 1.001 && shadowExpand == ConfigStore.SHADOW_OFF && safeLowLift == 0) {
+        if (linearGain < 1.001 && shadowExpand == ConfigStore.SHADOW_OFF && Math.abs(lowLiftCoeff) < 1e-4) {
             return new Result(buildIdentityLut(), safeL, 1.0, 1.0, 1.0, true);
         }
 
@@ -212,11 +271,20 @@ public final class DynamicLutSolver {
             if (!isHdr) {
                 dKnee = xIn;
             } else {
-                double peak = Math.max(50.0, (double) measuredPeakNits);
+                double peak = Math.max(15.0, (double) measuredPeakNits);
                 double nitsAtX = Math.min(peak, VssLumaCapture.pqCodeToNits(xIn));
                 dKnee = Math.pow(clamp(nitsAtX / peak, 0.0, 1.0), 1.0 / PANEL_GAMMA);
             }
             knee = clamp(s * dKnee, 0.20, 0.92);
+        } else if (isHdr && !useDynGamma && kneeMode == ConfigStore.KNEE_MODE_ADAPTIVE) {
+            if (isDynamicHdr) {
+                // Dolby Vision / HDR10+ already tone-map per-scene upstream; keep knee higher
+                // so our compensating LUT never double-compresses highlights.
+                knee = clamp(knee + 0.08, knee, 0.90);
+            } else if (s > 1.35) {
+                double deepFrac = clamp((s - 1.35) / 1.15, 0.0, 1.0);
+                knee = clamp(knee - 0.16 * deepFrac, 0.45, knee);
+            }
         }
         double dynGamma = useDynGamma
                 ? clamp(PANEL_GAMMA - Math.log(linearGain) / Math.log(1.0 / 0.18), 1.45, PANEL_GAMMA)
@@ -224,9 +292,8 @@ public final class DynamicLutSolver {
         double gammaExp = dynGamma / PANEL_GAMMA;
 
         double shadowCoeff = shadowStrengthFactor(shadowExpand) * clamp((1.0 - safeL) * 2.0, 0.0, 1.0);
-        double lowLiftCoeff = (safeLowLift / 20.0) * 0.65;
         if ((!useDynGamma && s < 1.001 || useDynGamma && gammaExp >= 0.999)
-                && shadowCoeff < 1e-4 && safeLowLift == 0) {
+                && shadowCoeff < 1e-4 && Math.abs(lowLiftCoeff) < 1e-4) {
             return new Result(buildIdentityLut(), safeL, 1.0, 1.0, 1.0, true);
         }
 
@@ -246,7 +313,7 @@ public final class DynamicLutSolver {
                     xShaped = x + shadowCoeff * hdrGuard * rawBump;
                 }
             }
-            if (safeLowLift != 0) {
+            if (Math.abs(lowLiftCoeff) > 1e-5) {
                 double toeEnv = x * Math.exp(-Math.pow(x / 0.09, 1.35));
                 xShaped += lowLiftCoeff * toeEnv;
             }

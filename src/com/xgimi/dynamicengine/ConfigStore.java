@@ -35,7 +35,7 @@ public final class ConfigStore {
     public static final int FFTB_FADE_CINEMA = 2;
     public static final int FFTB_FADE_SLOW = 3;
 
-    // Optional physical Iris F-stop presets (used only when opticalScatterGuardEnabled == true)
+    // Optional physical Iris F-stop presets (measured Titan Noir ISO lumens)
     public static final int IRIS_F20 = 0;
     public static final int IRIS_F30 = 1;
     public static final int IRIS_F40 = 2;
@@ -43,6 +43,19 @@ public final class ConfigStore {
     public static final int IRIS_F70 = 4;
     public static final int IRIS_DYNAMIC = 5;
     public static final int IRIS_COUNT = 6;
+
+    public static final int[] IRIS_MEASURED_LUMENS = { 3481, 3008, 2620, 1830, 811, 2900 };
+
+    // Look modes (derived relative to Screen Size + Gain + Iris lumens baseline)
+    public static final int LOOK_DARK = 0;
+    public static final int LOOK_STANDARD = 1;
+    public static final int LOOK_BRIGHT = 2;
+
+    // Photometric screen baseline bounds
+    public static final int SCREEN_SIZE_MIN = 100;
+    public static final int SCREEN_SIZE_MAX = 200;
+    public static final int SCREEN_GAIN_PCT_MIN = 60;  // 0.60
+    public static final int SCREEN_GAIN_PCT_MAX = 150; // 1.50
 
     private static final int[] DEFAULT_IRIS_NATIVE_CR = { 2200, 3000, 3900, 4900, 6000, 6000 };
     private static final int[] DEFAULT_IRIS_ANSI_CR = { 600, 680, 760, 830, 900, 750 };
@@ -78,6 +91,37 @@ public final class ConfigStore {
     public static final int KNEE_MODE_ADAPTIVE = 0;
     public static final int KNEE_MODE_MANUAL_INPUT = 1;
 
+    // Shadow toe mode
+    public static final int TOE_MODE_CONSTANT = 0;
+    public static final int TOE_MODE_DYNAMIC = 1;
+
+    // Independent per-signal picture profiles
+    public static final int PROFILE_SDR = 0;
+    public static final int PROFILE_HDR10 = 1;
+    public static final int PROFILE_HDR10_PLUS = 2;
+    public static final int PROFILE_DOLBY_VISION = 3;
+    public static final int PROFILE_COUNT = 4;
+
+    public static int profileForSignal(boolean isHdr, int hdrType) {
+        if (hdrType == XgimiHardwareBridge.HDR_TYPE_DOLBY_VISION) return PROFILE_DOLBY_VISION;
+        if (hdrType == XgimiHardwareBridge.HDR_TYPE_HDR10_PLUS
+                || hdrType == XgimiHardwareBridge.HDR_TYPE_HDR_VIVID) return PROFILE_HDR10_PLUS;
+        return isHdr ? PROFILE_HDR10 : PROFILE_SDR;
+    }
+
+    public static boolean isHdrProfile(int profile) {
+        return profile != PROFILE_SDR;
+    }
+
+    public static String profileLabel(int profile) {
+        switch (profile) {
+            case PROFILE_HDR10: return "HDR10";
+            case PROFILE_HDR10_PLUS: return "HDR10+";
+            case PROFILE_DOLBY_VISION: return "Dolby Vision";
+            default: return "SDR";
+        }
+    }
+
     // Bounds for v1.3.0 / v1.5.2 controls
     public static final int LOW_END_LUT_MIN = -20;
     public static final int LOW_END_LUT_MAX = 20;
@@ -85,7 +129,7 @@ public final class ConfigStore {
     public static final int KNEE_MAX = 90;
     public static final int MANUAL_KNEE_MIN = 25;
     public static final int MANUAL_KNEE_MAX = 85;
-    public static final int PEAK_NITS_MIN = 50;
+    public static final int PEAK_NITS_MIN = 15;
     public static final int PEAK_NITS_MAX = 500;
     public static final int RGB_TRIM_MIN = -10;
     public static final int RGB_TRIM_MAX = 10;
@@ -114,6 +158,7 @@ public final class ConfigStore {
     private static final String KEY_SDR_SHADOW_EXPANSION = "sdr_shadow_expansion";
     private static final String KEY_SDR_MAX_LINEAR_GAIN = "sdr_max_linear_gain";
     private static final String KEY_SDR_LOW_END_LUT_LIFT = "sdr_low_end_lut_lift_pct";
+    private static final String KEY_SDR_TOE_MODE = "sdr_toe_mode";
     private static final String KEY_SDR_LUT_MODE = "sdr_lut_mode";
 
     // Independent HDR10 profile keys
@@ -126,6 +171,31 @@ public final class ConfigStore {
     private static final String KEY_HDR_SHADOW_EXPANSION = "hdr_shadow_expansion";
     private static final String KEY_HDR_MAX_LINEAR_GAIN = "hdr_max_linear_gain";
     private static final String KEY_HDR_LOW_END_LUT_LIFT = "hdr_low_end_lut_lift_pct";
+    private static final String KEY_HDR_TOE_MODE = "hdr_toe_mode";
+
+    // Independent HDR10+ profile keys
+    private static final String KEY_HDR10P_DIMMING_FLOOR = "hdr10p_dimming_floor";
+    private static final String KEY_HDR10P_DIMMING_STRENGTH = "hdr10p_dimming_strength";
+    private static final String KEY_HDR10P_LUT_COMP_ENABLED = "hdr10p_lut_comp_enabled";
+    private static final String KEY_HDR10P_HIGHLIGHT_KNEE_PCT = "hdr10p_highlight_knee_pct";
+    private static final String KEY_HDR10P_KNEE_MODE = "hdr10p_knee_mode";
+    private static final String KEY_HDR10P_MANUAL_KNEE_INPUT = "hdr10p_manual_knee_input_pct";
+    private static final String KEY_HDR10P_MAX_LINEAR_GAIN = "hdr10p_max_linear_gain";
+    private static final String KEY_HDR10P_LOW_END_LUT_LIFT = "hdr10p_low_end_lut_lift_pct";
+    private static final String KEY_HDR10P_TOE_MODE = "hdr10p_toe_mode";
+    private static final String KEY_HDR10P_LOOK_MODE = "hdr10p_look_mode";
+
+    // Independent Dolby Vision profile keys
+    private static final String KEY_DV_DIMMING_FLOOR = "dv_dimming_floor";
+    private static final String KEY_DV_DIMMING_STRENGTH = "dv_dimming_strength";
+    private static final String KEY_DV_LUT_COMP_ENABLED = "dv_lut_comp_enabled";
+    private static final String KEY_DV_HIGHLIGHT_KNEE_PCT = "dv_highlight_knee_pct";
+    private static final String KEY_DV_KNEE_MODE = "dv_knee_mode";
+    private static final String KEY_DV_MANUAL_KNEE_INPUT = "dv_manual_knee_input_pct";
+    private static final String KEY_DV_MAX_LINEAR_GAIN = "dv_max_linear_gain";
+    private static final String KEY_DV_LOW_END_LUT_LIFT = "dv_low_end_lut_lift_pct";
+    private static final String KEY_DV_TOE_MODE = "dv_toe_mode";
+    private static final String KEY_DV_LOOK_MODE = "dv_look_mode";
 
     private static final String KEY_FFTB_ENABLED = "fftb_enabled";
     private static final String KEY_FFTB_SENSITIVITY = "fftb_sensitivity";
@@ -134,12 +204,18 @@ public final class ConfigStore {
     private static final String KEY_HUD_ENABLED = "hud_enabled";
     private static final String KEY_WEB_UI_ENABLED = "web_ui_enabled";
     private static final String KEY_WEB_UI_PORT = "web_ui_port";
+    private static final String KEY_WEB_UI_PIN_ENABLED = "web_ui_pin_enabled";
     private static final String KEY_WEB_UI_PIN = "web_ui_pin";
     private static final String KEY_LASER_CURVE_MODE = "laser_curve_mode";
     private static final String KEY_TRANSITION_SPEED = "transition_speed";
     private static final String KEY_BRIGHTEN_SPEED = "brighten_speed";
     private static final String KEY_DIM_SPEED = "dim_speed";
     private static final String KEY_PRESETS = "presets_json";
+    private static final String KEY_PROFILE_PRESETS = "profile_presets_json";
+    private static final String KEY_SCREEN_SIZE_INCHES = "screen_size_inches";
+    private static final String KEY_SCREEN_GAIN_PCT = "screen_gain_pct";
+    private static final String KEY_HDR_LOOK_MODE = "hdr_look_mode";
+    private static final String KEY_SDR_LOOK_MODE = "sdr_look_mode";
     private static final String KEY_MEASURED_PEAK_NITS = "measured_peak_nits";
     private static final String KEY_RGB_TRIM_MODE = "rgb_trim_mode";
     private static final String KEY_LOW_LASER_RED_TRIM = "low_laser_red_trim_pct";
@@ -170,6 +246,7 @@ public final class ConfigStore {
         public int sdrShadowExpansion = SHADOW_OFF;
         public float sdrMaxLinearGain = 6.0f;    // 2.0..8.0
         public int sdrLowEndLutLiftPct = 0;      // -20..+20
+        public int sdrToeMode = TOE_MODE_CONSTANT;
         public int sdrLutMode = SDR_LUT_KNEE_COMP; // 0 = Gain + Knee, 1 = Dynamic Gamma
 
         // Independent HDR10 profile (ST.2084 PQ)
@@ -182,7 +259,34 @@ public final class ConfigStore {
         public int hdrShadowExpansion = SHADOW_OFF;
         public float hdrMaxLinearGain = 6.0f;    // 2.0..8.0
         public int hdrLowEndLutLiftPct = 0;      // -20..+20
-        public int measuredPeakNits = 170;       // 50..500 (HDR10 PQ reference)
+        public int hdrToeMode = TOE_MODE_CONSTANT;
+        public int measuredPeakNits = 170;       // 15..500 (HDR10 PQ reference)
+
+        // Independent HDR10+ profile
+        public int hdr10pDimmingFloor = 25;
+        public int hdr10pDimmingStrength = STRENGTH_CINEMA;
+        public boolean hdr10pLutCompensationEnabled = true;
+        public int hdr10pHighlightKneePct = 80;
+        public int hdr10pKneeMode = KNEE_MODE_ADAPTIVE;
+        public int hdr10pManualKneeInputPct = 55;
+        public int hdr10pShadowExpansion = SHADOW_OFF;
+        public float hdr10pMaxLinearGain = 6.0f;
+        public int hdr10pLowEndLutLiftPct = 0;
+        public int hdr10pToeMode = TOE_MODE_CONSTANT;
+        public int hdr10pLookMode = LOOK_STANDARD;
+
+        // Independent Dolby Vision profile
+        public int dvDimmingFloor = 25;
+        public int dvDimmingStrength = STRENGTH_CINEMA;
+        public boolean dvLutCompensationEnabled = true;
+        public int dvHighlightKneePct = 80;
+        public int dvKneeMode = KNEE_MODE_ADAPTIVE;
+        public int dvManualKneeInputPct = 55;
+        public int dvShadowExpansion = SHADOW_OFF;
+        public float dvMaxLinearGain = 6.0f;
+        public int dvLowEndLutLiftPct = 0;
+        public int dvToeMode = TOE_MODE_CONSTANT;
+        public int dvLookMode = LOOK_STANDARD;
 
         // Global hardware & FFTB settings
         public boolean fftbEnabled = true;
@@ -192,7 +296,12 @@ public final class ConfigStore {
         public boolean hudEnabled = true;
         public boolean webUiEnabled = true;
         public int webUiPort = DEFAULT_WEB_UI_PORT;
+        public boolean webUiPinEnabled = false;
         public String webUiPin = "";
+
+        public boolean isWebPinActive() {
+            return webUiPinEnabled && ConfigStore.isValidPin(webUiPin);
+        }
         public int laserCurveMode = LASER_CURVE_SOFT_DIODE;
         public int brightenSpeed = TRANSITION_MEDIUM;
         public int dimSpeed = TRANSITION_MEDIUM;
@@ -202,11 +311,17 @@ public final class ConfigStore {
         public int lowLaserBlueTrimPct = 0;      // -10..+10
         public boolean blockNativeDble = true;
 
+        // Photometric screen baseline & per-signal look mode
+        public int screenSizeInches = 120;       // 100..200" diagonal (16:9)
+        public int screenGainPct = 100;          // 60..150 (0.60..1.50 gain)
+        public int hdrLookMode = LOOK_STANDARD;
+        public int sdrLookMode = LOOK_STANDARD;
+
         // Optional ANSI optical scatter guard & Iris F-stop calibration (default OFF)
         public boolean opticalScatterGuardEnabled = false;
-        public int irisMode = IRIS_F70;
-        public int nativeContrastRatio = 6000;   // 1000..20000:1
-        public int ansiContrastRatio = 900;      // 150..1500:1
+        public int irisMode = IRIS_F40;
+        public int nativeContrastRatio = 3900;   // 1000..20000:1
+        public int ansiContrastRatio = 760;      // 150..1500:1
 
         public void applyIrisPreset(int nextIris) {
             irisMode = clamp(nextIris, 0, IRIS_COUNT - 1);
@@ -214,6 +329,7 @@ public final class ConfigStore {
             ansiContrastRatio = DEFAULT_IRIS_ANSI_CR[irisMode];
         }
 
+        public int lookMode(boolean isHdr) { return isHdr ? hdrLookMode : sdrLookMode; }
         public int dimmingFloor(boolean isHdr) { return isHdr ? hdrDimmingFloor : sdrDimmingFloor; }
         public int dimmingStrength(boolean isHdr) { return isHdr ? hdrDimmingStrength : sdrDimmingStrength; }
         public boolean lutCompEnabled(boolean isHdr) {
@@ -231,6 +347,88 @@ public final class ConfigStore {
         public int lowEndLutLiftPct(boolean isHdr) {
             return isHdr ? hdrLowEndLutLiftPct : sdrLowEndLutLiftPct;
         }
+        public int toeMode(boolean isHdr) { return isHdr ? hdrToeMode : sdrToeMode; }
+
+        public int lookMode(int profile) {
+            switch (profile) {
+                case PROFILE_DOLBY_VISION: return dvLookMode;
+                case PROFILE_HDR10_PLUS: return hdr10pLookMode;
+                case PROFILE_HDR10: return hdrLookMode;
+                default: return sdrLookMode;
+            }
+        }
+        public int dimmingFloor(int profile) {
+            switch (profile) {
+                case PROFILE_DOLBY_VISION: return dvDimmingFloor;
+                case PROFILE_HDR10_PLUS: return hdr10pDimmingFloor;
+                case PROFILE_HDR10: return hdrDimmingFloor;
+                default: return sdrDimmingFloor;
+            }
+        }
+        public int dimmingStrength(int profile) {
+            switch (profile) {
+                case PROFILE_DOLBY_VISION: return dvDimmingStrength;
+                case PROFILE_HDR10_PLUS: return hdr10pDimmingStrength;
+                case PROFILE_HDR10: return hdrDimmingStrength;
+                default: return sdrDimmingStrength;
+            }
+        }
+        public boolean lutCompEnabled(int profile) {
+            switch (profile) {
+                case PROFILE_DOLBY_VISION: return dvLutCompensationEnabled;
+                case PROFILE_HDR10_PLUS: return hdr10pLutCompensationEnabled;
+                case PROFILE_HDR10: return hdrLutCompensationEnabled;
+                default: return sdrLutCompensationEnabled;
+            }
+        }
+        public int highlightKneePct(int profile) {
+            switch (profile) {
+                case PROFILE_DOLBY_VISION: return dvHighlightKneePct;
+                case PROFILE_HDR10_PLUS: return hdr10pHighlightKneePct;
+                case PROFILE_HDR10: return hdrHighlightKneePct;
+                default: return sdrHighlightKneePct;
+            }
+        }
+        public int kneeMode(int profile) {
+            switch (profile) {
+                case PROFILE_DOLBY_VISION: return dvKneeMode;
+                case PROFILE_HDR10_PLUS: return hdr10pKneeMode;
+                case PROFILE_HDR10: return hdrKneeMode;
+                default: return sdrKneeMode;
+            }
+        }
+        public int manualKneeInputPct(int profile) {
+            switch (profile) {
+                case PROFILE_DOLBY_VISION: return dvManualKneeInputPct;
+                case PROFILE_HDR10_PLUS: return hdr10pManualKneeInputPct;
+                case PROFILE_HDR10: return hdrManualKneeInputPct;
+                default: return sdrManualKneeInputPct;
+            }
+        }
+        public float maxLinearGain(int profile) {
+            switch (profile) {
+                case PROFILE_DOLBY_VISION: return dvMaxLinearGain;
+                case PROFILE_HDR10_PLUS: return hdr10pMaxLinearGain;
+                case PROFILE_HDR10: return hdrMaxLinearGain;
+                default: return sdrMaxLinearGain;
+            }
+        }
+        public int lowEndLutLiftPct(int profile) {
+            switch (profile) {
+                case PROFILE_DOLBY_VISION: return dvLowEndLutLiftPct;
+                case PROFILE_HDR10_PLUS: return hdr10pLowEndLutLiftPct;
+                case PROFILE_HDR10: return hdrLowEndLutLiftPct;
+                default: return sdrLowEndLutLiftPct;
+            }
+        }
+        public int toeMode(int profile) {
+            switch (profile) {
+                case PROFILE_DOLBY_VISION: return dvToeMode;
+                case PROFILE_HDR10_PLUS: return hdr10pToeMode;
+                case PROFILE_HDR10: return hdrToeMode;
+                default: return sdrToeMode;
+            }
+        }
 
         public Settings copy() {
             Settings s = new Settings();
@@ -244,6 +442,7 @@ public final class ConfigStore {
             s.sdrShadowExpansion = sdrShadowExpansion;
             s.sdrMaxLinearGain = sdrMaxLinearGain;
             s.sdrLowEndLutLiftPct = sdrLowEndLutLiftPct;
+            s.sdrToeMode = sdrToeMode;
             s.sdrLutMode = sdrLutMode;
             s.hdrDimmingFloor = hdrDimmingFloor;
             s.hdrDimmingStrength = hdrDimmingStrength;
@@ -254,7 +453,30 @@ public final class ConfigStore {
             s.hdrShadowExpansion = hdrShadowExpansion;
             s.hdrMaxLinearGain = hdrMaxLinearGain;
             s.hdrLowEndLutLiftPct = hdrLowEndLutLiftPct;
+            s.hdrToeMode = hdrToeMode;
             s.measuredPeakNits = measuredPeakNits;
+            s.hdr10pDimmingFloor = hdr10pDimmingFloor;
+            s.hdr10pDimmingStrength = hdr10pDimmingStrength;
+            s.hdr10pLutCompensationEnabled = hdr10pLutCompensationEnabled;
+            s.hdr10pHighlightKneePct = hdr10pHighlightKneePct;
+            s.hdr10pKneeMode = hdr10pKneeMode;
+            s.hdr10pManualKneeInputPct = hdr10pManualKneeInputPct;
+            s.hdr10pShadowExpansion = hdr10pShadowExpansion;
+            s.hdr10pMaxLinearGain = hdr10pMaxLinearGain;
+            s.hdr10pLowEndLutLiftPct = hdr10pLowEndLutLiftPct;
+            s.hdr10pToeMode = hdr10pToeMode;
+            s.hdr10pLookMode = hdr10pLookMode;
+            s.dvDimmingFloor = dvDimmingFloor;
+            s.dvDimmingStrength = dvDimmingStrength;
+            s.dvLutCompensationEnabled = dvLutCompensationEnabled;
+            s.dvHighlightKneePct = dvHighlightKneePct;
+            s.dvKneeMode = dvKneeMode;
+            s.dvManualKneeInputPct = dvManualKneeInputPct;
+            s.dvShadowExpansion = dvShadowExpansion;
+            s.dvMaxLinearGain = dvMaxLinearGain;
+            s.dvLowEndLutLiftPct = dvLowEndLutLiftPct;
+            s.dvToeMode = dvToeMode;
+            s.dvLookMode = dvLookMode;
             s.fftbEnabled = fftbEnabled;
             s.fftbSensitivity = fftbSensitivity;
             s.fftbFadeMode = fftbFadeMode;
@@ -262,6 +484,7 @@ public final class ConfigStore {
             s.hudEnabled = hudEnabled;
             s.webUiEnabled = webUiEnabled;
             s.webUiPort = webUiPort;
+            s.webUiPinEnabled = webUiPinEnabled;
             s.webUiPin = webUiPin;
             s.laserCurveMode = laserCurveMode;
             s.brightenSpeed = brightenSpeed;
@@ -271,6 +494,10 @@ public final class ConfigStore {
             s.lowLaserGreenTrimPct = lowLaserGreenTrimPct;
             s.lowLaserBlueTrimPct = lowLaserBlueTrimPct;
             s.blockNativeDble = blockNativeDble;
+            s.screenSizeInches = screenSizeInches;
+            s.screenGainPct = screenGainPct;
+            s.hdrLookMode = hdrLookMode;
+            s.sdrLookMode = sdrLookMode;
             s.opticalScatterGuardEnabled = opticalScatterGuardEnabled;
             s.irisMode = irisMode;
             s.nativeContrastRatio = nativeContrastRatio;
@@ -311,6 +538,8 @@ public final class ConfigStore {
         s.sdrMaxLinearGain = clampFloat(prefs.getFloat(KEY_SDR_MAX_LINEAR_GAIN, legMaxGain), 2.0f, 8.0f);
         s.sdrLowEndLutLiftPct = clamp(prefs.getInt(KEY_SDR_LOW_END_LUT_LIFT, legLowEnd),
                 LOW_END_LUT_MIN, LOW_END_LUT_MAX);
+        s.sdrToeMode = clamp(prefs.getInt(KEY_SDR_TOE_MODE, TOE_MODE_CONSTANT),
+                TOE_MODE_CONSTANT, TOE_MODE_DYNAMIC);
         s.sdrLutMode = clamp(prefs.getInt(KEY_SDR_LUT_MODE, SDR_LUT_KNEE_COMP),
                 SDR_LUT_KNEE_COMP, SDR_LUT_DYNAMIC_GAMMA);
 
@@ -326,8 +555,47 @@ public final class ConfigStore {
         s.hdrMaxLinearGain = clampFloat(prefs.getFloat(KEY_HDR_MAX_LINEAR_GAIN, legMaxGain), 2.0f, 8.0f);
         s.hdrLowEndLutLiftPct = clamp(prefs.getInt(KEY_HDR_LOW_END_LUT_LIFT, legLowEnd),
                 LOW_END_LUT_MIN, LOW_END_LUT_MAX);
+        s.hdrToeMode = clamp(prefs.getInt(KEY_HDR_TOE_MODE, TOE_MODE_CONSTANT),
+                TOE_MODE_CONSTANT, TOE_MODE_DYNAMIC);
         s.measuredPeakNits = clamp(prefs.getInt(KEY_MEASURED_PEAK_NITS, 170),
                 PEAK_NITS_MIN, PEAK_NITS_MAX);
+
+        int dynHdrKneeFallback = snapKnee(Math.min(KNEE_MAX, s.hdrHighlightKneePct + 4));
+        s.hdr10pDimmingFloor = clamp(prefs.getInt(KEY_HDR10P_DIMMING_FLOOR, s.hdrDimmingFloor), 3, 300);
+        s.hdr10pDimmingStrength = clamp(prefs.getInt(KEY_HDR10P_DIMMING_STRENGTH, s.hdrDimmingStrength),
+                STRENGTH_SUBTLE, STRENGTH_DEEP);
+        s.hdr10pLutCompensationEnabled = prefs.getBoolean(KEY_HDR10P_LUT_COMP_ENABLED, s.hdrLutCompensationEnabled);
+        s.hdr10pHighlightKneePct = snapKnee(prefs.getInt(KEY_HDR10P_HIGHLIGHT_KNEE_PCT, dynHdrKneeFallback));
+        s.hdr10pKneeMode = clamp(prefs.getInt(KEY_HDR10P_KNEE_MODE, s.hdrKneeMode),
+                KNEE_MODE_ADAPTIVE, KNEE_MODE_MANUAL_INPUT);
+        s.hdr10pManualKneeInputPct = clampManualKnee(prefs.getInt(KEY_HDR10P_MANUAL_KNEE_INPUT, 55));
+        s.hdr10pShadowExpansion = SHADOW_OFF;
+        s.hdr10pMaxLinearGain = clampFloat(prefs.getFloat(KEY_HDR10P_MAX_LINEAR_GAIN, s.hdrMaxLinearGain), 2.0f, 8.0f);
+        s.hdr10pLowEndLutLiftPct = clamp(prefs.getInt(KEY_HDR10P_LOW_END_LUT_LIFT, s.hdrLowEndLutLiftPct),
+                LOW_END_LUT_MIN, LOW_END_LUT_MAX);
+        s.hdr10pToeMode = clamp(prefs.getInt(KEY_HDR10P_TOE_MODE, s.hdrToeMode),
+                TOE_MODE_CONSTANT, TOE_MODE_DYNAMIC);
+        s.hdr10pLookMode = clamp(prefs.getInt(KEY_HDR10P_LOOK_MODE,
+                clamp(prefs.getInt(KEY_HDR_LOOK_MODE, LOOK_STANDARD), LOOK_DARK, LOOK_BRIGHT)),
+                LOOK_DARK, LOOK_BRIGHT);
+
+        s.dvDimmingFloor = clamp(prefs.getInt(KEY_DV_DIMMING_FLOOR, s.hdrDimmingFloor), 3, 300);
+        s.dvDimmingStrength = clamp(prefs.getInt(KEY_DV_DIMMING_STRENGTH, s.hdrDimmingStrength),
+                STRENGTH_SUBTLE, STRENGTH_DEEP);
+        s.dvLutCompensationEnabled = prefs.getBoolean(KEY_DV_LUT_COMP_ENABLED, s.hdrLutCompensationEnabled);
+        s.dvHighlightKneePct = snapKnee(prefs.getInt(KEY_DV_HIGHLIGHT_KNEE_PCT, dynHdrKneeFallback));
+        s.dvKneeMode = clamp(prefs.getInt(KEY_DV_KNEE_MODE, s.hdrKneeMode),
+                KNEE_MODE_ADAPTIVE, KNEE_MODE_MANUAL_INPUT);
+        s.dvManualKneeInputPct = clampManualKnee(prefs.getInt(KEY_DV_MANUAL_KNEE_INPUT, 55));
+        s.dvShadowExpansion = SHADOW_OFF;
+        s.dvMaxLinearGain = clampFloat(prefs.getFloat(KEY_DV_MAX_LINEAR_GAIN, s.hdrMaxLinearGain), 2.0f, 8.0f);
+        s.dvLowEndLutLiftPct = clamp(prefs.getInt(KEY_DV_LOW_END_LUT_LIFT, s.hdrLowEndLutLiftPct),
+                LOW_END_LUT_MIN, LOW_END_LUT_MAX);
+        s.dvToeMode = clamp(prefs.getInt(KEY_DV_TOE_MODE, s.hdrToeMode),
+                TOE_MODE_CONSTANT, TOE_MODE_DYNAMIC);
+        s.dvLookMode = clamp(prefs.getInt(KEY_DV_LOOK_MODE,
+                clamp(prefs.getInt(KEY_HDR_LOOK_MODE, LOOK_STANDARD), LOOK_DARK, LOOK_BRIGHT)),
+                LOOK_DARK, LOOK_BRIGHT);
 
         s.fftbEnabled = prefs.getBoolean(KEY_FFTB_ENABLED, true);
         s.fftbSensitivity = clamp(prefs.getInt(KEY_FFTB_SENSITIVITY, FFTB_VIDEO_BLACK),
@@ -352,25 +620,33 @@ public final class ConfigStore {
                 RGB_TRIM_MIN, RGB_TRIM_MAX);
         s.lowLaserBlueTrimPct = clamp(prefs.getInt(KEY_LOW_LASER_BLUE_TRIM, 0),
                 RGB_TRIM_MIN, RGB_TRIM_MAX);
+        s.screenSizeInches = clamp(prefs.getInt(KEY_SCREEN_SIZE_INCHES, 120),
+                SCREEN_SIZE_MIN, SCREEN_SIZE_MAX);
+        s.screenGainPct = clamp(prefs.getInt(KEY_SCREEN_GAIN_PCT, 100),
+                SCREEN_GAIN_PCT_MIN, SCREEN_GAIN_PCT_MAX);
+        s.hdrLookMode = clamp(prefs.getInt(KEY_HDR_LOOK_MODE, LOOK_STANDARD), LOOK_DARK, LOOK_BRIGHT);
+        s.sdrLookMode = clamp(prefs.getInt(KEY_SDR_LOOK_MODE, LOOK_STANDARD), LOOK_DARK, LOOK_BRIGHT);
         s.blockNativeDble = prefs.getBoolean(KEY_BLOCK_NATIVE_DBLE, true);
         s.opticalScatterGuardEnabled = prefs.getBoolean(KEY_OPTICAL_SCATTER_GUARD, false);
-        s.irisMode = clamp(prefs.getInt(KEY_IRIS_MODE, IRIS_F70), 0, IRIS_COUNT - 1);
+        s.irisMode = clamp(prefs.getInt(KEY_IRIS_MODE, IRIS_F40), 0, IRIS_COUNT - 1);
         s.nativeContrastRatio = clamp(prefs.getInt(KEY_NATIVE_CONTRAST_RATIO,
                 DEFAULT_IRIS_NATIVE_CR[s.irisMode]), NATIVE_CR_MIN, NATIVE_CR_MAX);
         s.ansiContrastRatio = clamp(prefs.getInt(KEY_ANSI_CONTRAST_RATIO,
                 DEFAULT_IRIS_ANSI_CR[s.irisMode]), ANSI_CR_MIN,
                 Math.min(ANSI_CR_MAX, s.nativeContrastRatio - 100));
+        s.webUiPinEnabled = prefs.getBoolean(KEY_WEB_UI_PIN_ENABLED, false);
         String pin = prefs.getString(KEY_WEB_UI_PIN, "");
-        if (!isValidPin(pin)) {
-            pin = generateRandomPin();
-            prefs.edit().putString(KEY_WEB_UI_PIN, pin).apply();
+        s.webUiPin = isValidPin(pin) ? pin : "";
+        if (s.webUiPinEnabled && s.webUiPin.isEmpty()) {
+            s.webUiPinEnabled = false;
         }
-        s.webUiPin = pin;
         return s;
     }
 
     public synchronized void save(Settings s) {
-        String pin = isValidPin(s.webUiPin) ? s.webUiPin : generateRandomPin();
+        String pin = isValidPin(s.webUiPin) ? s.webUiPin : "";
+        boolean pinOn = s.webUiPinEnabled && !pin.isEmpty();
+        s.webUiPinEnabled = pinOn;
         s.webUiPin = pin;
         prefs.edit()
                 .putBoolean(KEY_ENABLED, s.enabled)
@@ -383,6 +659,7 @@ public final class ConfigStore {
                 .putInt(KEY_SDR_SHADOW_EXPANSION, SHADOW_OFF)
                 .putFloat(KEY_SDR_MAX_LINEAR_GAIN, clampFloat(s.sdrMaxLinearGain, 2.0f, 8.0f))
                 .putInt(KEY_SDR_LOW_END_LUT_LIFT, clamp(s.sdrLowEndLutLiftPct, LOW_END_LUT_MIN, LOW_END_LUT_MAX))
+                .putInt(KEY_SDR_TOE_MODE, clamp(s.sdrToeMode, TOE_MODE_CONSTANT, TOE_MODE_DYNAMIC))
                 .putInt(KEY_SDR_LUT_MODE, clamp(s.sdrLutMode, SDR_LUT_KNEE_COMP, SDR_LUT_DYNAMIC_GAMMA))
                 .putInt(KEY_HDR_DIMMING_FLOOR, clamp(s.hdrDimmingFloor, 3, 300))
                 .putInt(KEY_HDR_DIMMING_STRENGTH, clamp(s.hdrDimmingStrength, STRENGTH_SUBTLE, STRENGTH_DEEP))
@@ -393,7 +670,28 @@ public final class ConfigStore {
                 .putInt(KEY_HDR_SHADOW_EXPANSION, SHADOW_OFF)
                 .putFloat(KEY_HDR_MAX_LINEAR_GAIN, clampFloat(s.hdrMaxLinearGain, 2.0f, 8.0f))
                 .putInt(KEY_HDR_LOW_END_LUT_LIFT, clamp(s.hdrLowEndLutLiftPct, LOW_END_LUT_MIN, LOW_END_LUT_MAX))
+                .putInt(KEY_HDR_TOE_MODE, clamp(s.hdrToeMode, TOE_MODE_CONSTANT, TOE_MODE_DYNAMIC))
                 .putInt(KEY_MEASURED_PEAK_NITS, clamp(s.measuredPeakNits, PEAK_NITS_MIN, PEAK_NITS_MAX))
+                .putInt(KEY_HDR10P_DIMMING_FLOOR, clamp(s.hdr10pDimmingFloor, 3, 300))
+                .putInt(KEY_HDR10P_DIMMING_STRENGTH, clamp(s.hdr10pDimmingStrength, STRENGTH_SUBTLE, STRENGTH_DEEP))
+                .putBoolean(KEY_HDR10P_LUT_COMP_ENABLED, s.hdr10pLutCompensationEnabled)
+                .putInt(KEY_HDR10P_HIGHLIGHT_KNEE_PCT, snapKnee(s.hdr10pHighlightKneePct))
+                .putInt(KEY_HDR10P_KNEE_MODE, clamp(s.hdr10pKneeMode, KNEE_MODE_ADAPTIVE, KNEE_MODE_MANUAL_INPUT))
+                .putInt(KEY_HDR10P_MANUAL_KNEE_INPUT, clampManualKnee(s.hdr10pManualKneeInputPct))
+                .putFloat(KEY_HDR10P_MAX_LINEAR_GAIN, clampFloat(s.hdr10pMaxLinearGain, 2.0f, 8.0f))
+                .putInt(KEY_HDR10P_LOW_END_LUT_LIFT, clamp(s.hdr10pLowEndLutLiftPct, LOW_END_LUT_MIN, LOW_END_LUT_MAX))
+                .putInt(KEY_HDR10P_TOE_MODE, clamp(s.hdr10pToeMode, TOE_MODE_CONSTANT, TOE_MODE_DYNAMIC))
+                .putInt(KEY_HDR10P_LOOK_MODE, clamp(s.hdr10pLookMode, LOOK_DARK, LOOK_BRIGHT))
+                .putInt(KEY_DV_DIMMING_FLOOR, clamp(s.dvDimmingFloor, 3, 300))
+                .putInt(KEY_DV_DIMMING_STRENGTH, clamp(s.dvDimmingStrength, STRENGTH_SUBTLE, STRENGTH_DEEP))
+                .putBoolean(KEY_DV_LUT_COMP_ENABLED, s.dvLutCompensationEnabled)
+                .putInt(KEY_DV_HIGHLIGHT_KNEE_PCT, snapKnee(s.dvHighlightKneePct))
+                .putInt(KEY_DV_KNEE_MODE, clamp(s.dvKneeMode, KNEE_MODE_ADAPTIVE, KNEE_MODE_MANUAL_INPUT))
+                .putInt(KEY_DV_MANUAL_KNEE_INPUT, clampManualKnee(s.dvManualKneeInputPct))
+                .putFloat(KEY_DV_MAX_LINEAR_GAIN, clampFloat(s.dvMaxLinearGain, 2.0f, 8.0f))
+                .putInt(KEY_DV_LOW_END_LUT_LIFT, clamp(s.dvLowEndLutLiftPct, LOW_END_LUT_MIN, LOW_END_LUT_MAX))
+                .putInt(KEY_DV_TOE_MODE, clamp(s.dvToeMode, TOE_MODE_CONSTANT, TOE_MODE_DYNAMIC))
+                .putInt(KEY_DV_LOOK_MODE, clamp(s.dvLookMode, LOOK_DARK, LOOK_BRIGHT))
                 .putBoolean(KEY_FFTB_ENABLED, s.fftbEnabled)
                 .putInt(KEY_FFTB_SENSITIVITY, clamp(s.fftbSensitivity, FFTB_STRICT, FFTB_AGGRESSIVE))
                 .putInt(KEY_FFTB_FADE_MODE, clamp(s.fftbFadeMode, FFTB_FADE_INSTANT, FFTB_FADE_SLOW))
@@ -401,6 +699,7 @@ public final class ConfigStore {
                 .putBoolean(KEY_HUD_ENABLED, s.hudEnabled)
                 .putBoolean(KEY_WEB_UI_ENABLED, s.webUiEnabled)
                 .putInt(KEY_WEB_UI_PORT, clamp(s.webUiPort, 1024, 65535))
+                .putBoolean(KEY_WEB_UI_PIN_ENABLED, pinOn)
                 .putString(KEY_WEB_UI_PIN, pin)
                 .putInt(KEY_LASER_CURVE_MODE, clamp(s.laserCurveMode,
                         LASER_CURVE_LINEAR, LASER_CURVE_DEEP_DIODE))
@@ -410,6 +709,10 @@ public final class ConfigStore {
                 .putInt(KEY_LOW_LASER_RED_TRIM, clamp(s.lowLaserRedTrimPct, RGB_TRIM_MIN, RGB_TRIM_MAX))
                 .putInt(KEY_LOW_LASER_GREEN_TRIM, clamp(s.lowLaserGreenTrimPct, RGB_TRIM_MIN, RGB_TRIM_MAX))
                 .putInt(KEY_LOW_LASER_BLUE_TRIM, clamp(s.lowLaserBlueTrimPct, RGB_TRIM_MIN, RGB_TRIM_MAX))
+                .putInt(KEY_SCREEN_SIZE_INCHES, clamp(s.screenSizeInches, SCREEN_SIZE_MIN, SCREEN_SIZE_MAX))
+                .putInt(KEY_SCREEN_GAIN_PCT, clamp(s.screenGainPct, SCREEN_GAIN_PCT_MIN, SCREEN_GAIN_PCT_MAX))
+                .putInt(KEY_HDR_LOOK_MODE, clamp(s.hdrLookMode, LOOK_DARK, LOOK_BRIGHT))
+                .putInt(KEY_SDR_LOOK_MODE, clamp(s.sdrLookMode, LOOK_DARK, LOOK_BRIGHT))
                 .putBoolean(KEY_BLOCK_NATIVE_DBLE, s.blockNativeDble)
                 .putBoolean(KEY_OPTICAL_SCATTER_GUARD, s.opticalScatterGuardEnabled)
                 .putInt(KEY_IRIS_MODE, clamp(s.irisMode, 0, IRIS_COUNT - 1))
@@ -435,6 +738,29 @@ public final class ConfigStore {
 
     public synchronized void savePresets(PresetBook book) {
         prefs.edit().putString(KEY_PRESETS, book.toJson()).apply();
+    }
+
+    public synchronized ProfilePresets loadProfilePresets() {
+        String json = prefs.getString(KEY_PROFILE_PRESETS, null);
+        Settings cur = load();
+        if (json != null) {
+            try {
+                ProfilePresets parsed = ProfilePresets.parse(json, cur);
+                if (parsed.upgradeUntouchedStarterDefaults(cur)) {
+                    saveProfilePresets(parsed);
+                }
+                return parsed;
+            } catch (IllegalArgumentException e) {
+                android.util.Log.w("XgimiDynConfig", "Stored profile presets unreadable: " + e.getMessage());
+            }
+        }
+        ProfilePresets pp = ProfilePresets.defaults(cur);
+        saveProfilePresets(pp);
+        return pp;
+    }
+
+    public synchronized void saveProfilePresets(ProfilePresets pp) {
+        prefs.edit().putString(KEY_PROFILE_PRESETS, pp.toJson()).apply();
     }
 
     /** Applies and saves the next preset. Returns the new settings, or null if there are no presets. */
@@ -488,8 +814,18 @@ public final class ConfigStore {
 
     public synchronized String rotateWebUiPin() {
         String pin = generateRandomPin();
-        prefs.edit().putString(KEY_WEB_UI_PIN, pin).apply();
+        prefs.edit()
+                .putBoolean(KEY_WEB_UI_PIN_ENABLED, true)
+                .putString(KEY_WEB_UI_PIN, pin)
+                .apply();
         return pin;
+    }
+
+    public synchronized void clearWebUiPin() {
+        prefs.edit()
+                .putBoolean(KEY_WEB_UI_PIN_ENABLED, false)
+                .putString(KEY_WEB_UI_PIN, "")
+                .apply();
     }
 
     public static String generateRandomPin() {
@@ -498,8 +834,8 @@ public final class ConfigStore {
     }
 
     public static boolean isValidPin(String pin) {
-        if (pin == null || pin.length() != 6) return false;
-        for (int i = 0; i < 6; i++) {
+        if (pin == null || pin.length() < 4 || pin.length() > 8) return false;
+        for (int i = 0; i < pin.length(); i++) {
             char c = pin.charAt(i);
             if (c < '0' || c > '9') return false;
         }
@@ -548,6 +884,159 @@ public final class ConfigStore {
             case FFTB_FADE_SLOW: return "Slow (2.0s)";
             default: return "Cinema (1.0s)";
         }
+    }
+
+    public static int irisMeasuredLumens(int irisMode) {
+        return IRIS_MEASURED_LUMENS[clamp(irisMode, 0, IRIS_COUNT - 1)];
+    }
+
+    public static int irisModeToHardwareLevel(int irisMode) {
+        switch (clamp(irisMode, 0, IRIS_COUNT - 1)) {
+            case IRIS_F20: return 20;
+            case IRIS_F30: return 30;
+            case IRIS_F40: return 40;
+            case IRIS_F55: return 55;
+            case IRIS_F70: return 70;
+            default: return 0; // IRIS_DYNAMIC
+        }
+    }
+
+    public static int hardwareLevelToIrisMode(int hwLevel) {
+        switch (hwLevel) {
+            case 0: return IRIS_DYNAMIC;
+            case 20: return IRIS_F20;
+            case 30: return IRIS_F30;
+            case 40: return IRIS_F40;
+            case 55: return IRIS_F55;
+            case 70: return IRIS_F70;
+            default: return -1;
+        }
+    }
+
+    public static int screenSizeToDolbySize(int screenSizeInches) {
+        return clamp(((int) Math.round(screenSizeInches / 10.0)) * 10, 80, 200);
+    }
+
+    public static int screenGainToDolbyGain(int screenGainPct) {
+        return clamp((int) Math.round(screenGainPct / 10.0), 5, 20);
+    }
+
+    public static String dolbyPicModeLabel(int mode) {
+        switch (mode) {
+            case 0: return "Bright";
+            case 1: return "Dark (Soft)";
+            case 2: return "Custom";
+            default: return "--";
+        }
+    }
+
+    public static double computeScreenFootLamberts(int sizeInches, int gainPct, int irisMode) {
+        double d = clamp(sizeInches, SCREEN_SIZE_MIN, SCREEN_SIZE_MAX);
+        double g = clamp(gainPct, SCREEN_GAIN_PCT_MIN, SCREEN_GAIN_PCT_MAX) / 100.0;
+        double areaSqFt = (d * d) / 337.0; // exact 16:9 area
+        return (irisMeasuredLumens(irisMode) * g) / areaSqFt;
+    }
+
+    public static double computeScreenPeakNits(int sizeInches, int gainPct, int irisMode) {
+        return computeScreenFootLamberts(sizeInches, gainPct, irisMode) * 3.42626;
+    }
+
+    public static String lookModeLabel(int mode) {
+        switch (mode) {
+            case LOOK_DARK: return "Dark";
+            case LOOK_BRIGHT: return "Bright";
+            default: return "Standard";
+        }
+    }
+
+    public static void applyScreenLookBaseline(Settings s, boolean isHdr, boolean updateKnee) {
+        applyScreenLookBaseline(s, isHdr, updateKnee, true);
+    }
+
+    public static void applyScreenLookBaseline(Settings s, boolean isHdr, boolean updateKnee, boolean updatePeakNits) {
+        applyScreenLookBaseline(s, isHdr ? PROFILE_HDR10 : PROFILE_SDR, updateKnee, updatePeakNits);
+    }
+
+    public static void applyScreenLookBaseline(Settings s, int profile, boolean updateKnee, boolean updatePeakNits) {
+        boolean isHdr = isHdrProfile(profile);
+        double peakNits = computeScreenPeakNits(s.screenSizeInches, s.screenGainPct, s.irisMode);
+        if (updatePeakNits) {
+            s.measuredPeakNits = clamp((int) Math.round(peakNits), PEAK_NITS_MIN, PEAK_NITS_MAX);
+        }
+        int idx = clamp(s.irisMode, 0, IRIS_COUNT - 1);
+        s.nativeContrastRatio = DEFAULT_IRIS_NATIVE_CR[idx];
+        s.ansiContrastRatio = DEFAULT_IRIS_ANSI_CR[idx];
+
+        double u = Math.max(0.0, Math.min(1.0,
+                Math.log(Math.max(15.0, peakNits) / 15.0) / Math.log(450.0 / 15.0)));
+        double floorStd = isHdr ? (90.0 - 78.0 * u) : (75.0 - 65.0 * u);
+        double gainStd = isHdr ? (3.5 + 3.5 * u) : (4.0 + 3.5 * u);
+        double kneeStd = 86.0 - 16.0 * u;
+        if (profile == PROFILE_HDR10_PLUS || profile == PROFILE_DOLBY_VISION) {
+            kneeStd = Math.min(KNEE_MAX, kneeStd + 4.0);
+        }
+
+        int look = s.lookMode(profile);
+        int floor;
+        double gain;
+        int knee;
+        int strength;
+        if (look == LOOK_DARK) {
+            floor = clamp((int) Math.round(floorStd * 0.50), 6, 150);
+            gain = Math.min(8.0, gainStd + 1.50);
+            knee = clamp((int) Math.round(kneeStd - 5.0), KNEE_MIN, KNEE_MAX);
+            strength = (s.irisMode == IRIS_DYNAMIC) ? STRENGTH_CINEMA : STRENGTH_DEEP;
+        } else if (look == LOOK_BRIGHT) {
+            floor = clamp((int) Math.round(floorStd * 1.90), 25, 240);
+            gain = Math.max(2.8, gainStd - 1.50);
+            knee = clamp((int) Math.round(kneeStd + 6.0), KNEE_MIN, KNEE_MAX);
+            strength = STRENGTH_SUBTLE;
+        } else {
+            floor = clamp((int) Math.round(floorStd), 10, 180);
+            gain = gainStd;
+            knee = clamp((int) Math.round(kneeStd), KNEE_MIN, KNEE_MAX);
+            strength = STRENGTH_CINEMA;
+        }
+
+        if (s.irisMode == IRIS_DYNAMIC) {
+            floor = Math.max(45, floor);
+            gain = Math.min(4.5, gain);
+        }
+
+        float maxGainF = clampFloat((float) gain, 2.0f, 8.0f);
+        switch (profile) {
+            case PROFILE_DOLBY_VISION:
+                s.dvDimmingFloor = clamp(floor, 3, 300);
+                s.dvDimmingStrength = strength;
+                s.dvMaxLinearGain = maxGainF;
+                if (updateKnee) s.dvHighlightKneePct = knee;
+                break;
+            case PROFILE_HDR10_PLUS:
+                s.hdr10pDimmingFloor = clamp(floor, 3, 300);
+                s.hdr10pDimmingStrength = strength;
+                s.hdr10pMaxLinearGain = maxGainF;
+                if (updateKnee) s.hdr10pHighlightKneePct = knee;
+                break;
+            case PROFILE_HDR10:
+                s.hdrDimmingFloor = clamp(floor, 3, 300);
+                s.hdrDimmingStrength = strength;
+                s.hdrMaxLinearGain = maxGainF;
+                if (updateKnee) s.hdrHighlightKneePct = knee;
+                break;
+            default:
+                s.sdrDimmingFloor = clamp(floor, 3, 300);
+                s.sdrDimmingStrength = strength;
+                s.sdrMaxLinearGain = maxGainF;
+                if (updateKnee) s.sdrHighlightKneePct = knee;
+                break;
+        }
+    }
+
+    public static void applyScreenBaselineBoth(Settings s, boolean updateKnee) {
+        applyScreenLookBaseline(s, PROFILE_HDR10, updateKnee, true);
+        applyScreenLookBaseline(s, PROFILE_SDR, updateKnee, false);
+        applyScreenLookBaseline(s, PROFILE_HDR10_PLUS, updateKnee, false);
+        applyScreenLookBaseline(s, PROFILE_DOLBY_VISION, updateKnee, false);
     }
 
     public static String irisModeLabel(int mode) {

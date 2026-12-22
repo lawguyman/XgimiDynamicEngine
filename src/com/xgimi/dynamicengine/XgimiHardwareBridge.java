@@ -33,6 +33,31 @@ public final class XgimiHardwareBridge {
     public static final int DBLE_TYPE_INSTANT_OFF = 2;
     public static final int DBLE_TYPE_PAUSE = 3;
 
+    // IGmTvManager::getHdrType() enum values (verified from xgimi_settings.apk PictureManager)
+    public static final int HDR_TYPE_SDR = 0;
+    public static final int HDR_TYPE_HDR10 = 1;
+    public static final int HDR_TYPE_DOLBY_VISION = 2;
+    public static final int HDR_TYPE_HLG = 4;
+    public static final int HDR_TYPE_HDR10_PLUS = 5;
+    public static final int HDR_TYPE_HDR_VIVID = 6;
+
+    public static boolean isDynamicHdrFormat(int hdrType) {
+        return hdrType == HDR_TYPE_DOLBY_VISION
+                || hdrType == HDR_TYPE_HDR10_PLUS
+                || hdrType == HDR_TYPE_HDR_VIVID;
+    }
+
+    public static String hdrTypeLabel(int hdrType, boolean isHdr) {
+        switch (hdrType) {
+            case HDR_TYPE_DOLBY_VISION: return "Dolby Vision";
+            case HDR_TYPE_HDR10_PLUS: return "HDR10+";
+            case HDR_TYPE_HDR_VIVID: return "HDR Vivid";
+            case HDR_TYPE_HLG: return "HLG";
+            case HDR_TYPE_HDR10: return "HDR10";
+            default: return isHdr ? "HDR10" : "SDR";
+        }
+    }
+
     private static final String DM_SERVICE = "xgimi.hardware.gmpf.IDisplayManager/default";
     private static final String DM_DESC = "xgimi.hardware.gmpf.IDisplayManager";
 
@@ -58,10 +83,18 @@ public final class XgimiHardwareBridge {
 
     // IGmTvManager TX codes
     private static final int TV_TX_GET_PICTURE_MODE = 34;
+    private static final int TV_TX_SET_DV_TMAX = 73;
+    private static final int TV_TX_SET_DV_PIC_MODE = 74;
+    private static final int TV_TX_GET_DV_PIC_MODE = 75;
+    private static final int TV_TX_GET_DV_TMAX_SIZE = 76;
+    private static final int TV_TX_GET_DV_TMAX_GAIN = 77;
     private static final int TV_TX_GET_HDR_TYPE = 78;
     private static final int TV_TX_SET_TV_GAMMA = 115;
     private static final int TV_TX_GET_TV_GAMMA = 116;
+    private static final int TV_TX_TOGGLE_HDR_DY_TONE = 174;
     private static final int TV_TX_GET_HDR_DY_TONE_STATUS = 175;
+    private static final int TV_TX_SET_IRIS_LEVEL = 199;
+    private static final int TV_TX_GET_IRIS_LEVEL = 200;
 
     // IGmFactoryManager TX codes
     private static final int FAC_TX_GET_CUR_HW_CURRENT = 128;
@@ -347,6 +380,26 @@ public final class XgimiHardwareBridge {
     public int getTvGammaLevel() { return tvWinReadInt(TV_TX_GET_TV_GAMMA, 0); }
     public int getHdrDyToneStatus() { return tvWinReadInt(TV_TX_GET_HDR_DY_TONE_STATUS, 0); }
 
+    /** Sets native HDR Dynamic Tone Mapping (0=OFF, 1=ON) on main window 0. */
+    public boolean setHdrDyToneEnabled(boolean on) {
+        synchronized (TV_LOCK) {
+            IBinder b = tvBinder;
+            if (b == null) return false;
+            Parcel d = obtainParcel(b), r = Parcel.obtain();
+            try {
+                d.writeInterfaceToken(TV_DESC);
+                d.writeInt(0);
+                d.writeInt(on ? 1 : 0);
+                if (!b.transact(TV_TX_TOGGLE_HDR_DY_TONE, d, r, 0)) return false;
+                r.readException();
+                return r.readBoolean();
+            } catch (Throwable t) {
+                Log.w(TAG, "setHdrDyToneEnabled(" + on + ") err: " + t.getMessage());
+                return false;
+            } finally { r.recycle(); d.recycle(); }
+        }
+    }
+
     // --- Native DBLE (Dynamic Black Level Enhancement) guard ---
 
     /** Returns 0=OFF, 1=ON, 2=INSTANT_OFF, 3=PAUSE, or -1 if unavailable. */
@@ -392,6 +445,122 @@ public final class XgimiHardwareBridge {
                 return r.readBoolean();
             } catch (Throwable t) {
                 return false;
+            } finally { r.recycle(); d.recycle(); }
+        }
+    }
+
+    /** Reads Titan Noir motorized iris ring level (0=Dynamic, 20=f/2.0, 30=f/3.0, 40=f/4.0, 55=f/5.5, 70=f/7.0). */
+    public int getIrisLevel() {
+        synchronized (TV_LOCK) {
+            IBinder b = tvBinder;
+            if (b == null) return -1;
+            Parcel d = obtainParcel(b), r = Parcel.obtain();
+            try {
+                d.writeInterfaceToken(TV_DESC);
+                if (!b.transact(TV_TX_GET_IRIS_LEVEL, d, r, 0)) return -1;
+                r.readException();
+                return r.readInt();
+            } catch (Throwable t) {
+                Log.w(TAG, "getIrisLevel err: " + t.getMessage());
+                return -1;
+            } finally { r.recycle(); d.recycle(); }
+        }
+    }
+
+    /** Sets Titan Noir motorized iris ring level (0=Dynamic, 20=f/2.0, 30=f/3.0, 40=f/4.0, 55=f/5.5, 70=f/7.0). */
+    public boolean setIrisLevel(int hwLevel) {
+        synchronized (TV_LOCK) {
+            IBinder b = tvBinder;
+            if (b == null) return false;
+            Parcel d = obtainParcel(b), r = Parcel.obtain();
+            try {
+                d.writeInterfaceToken(TV_DESC);
+                d.writeInt(hwLevel);
+                if (!b.transact(TV_TX_SET_IRIS_LEVEL, d, r, 0)) return false;
+                r.readException();
+                int ret = r.readInt();
+                Log.i(TAG, "setIrisLevel(" + hwLevel + ") -> " + ret);
+                return true;
+            } catch (Throwable t) {
+                Log.w(TAG, "setIrisLevel(" + hwLevel + ") err: " + t.getMessage());
+                return false;
+            } finally { r.recycle(); d.recycle(); }
+        }
+    }
+
+    /** Reads Dolby Vision DM4 configured screen size in inches (80..300), or -1 if unavailable. */
+    public int getDolbyVisionTmaxSize() {
+        return tvReadInt(TV_TX_GET_DV_TMAX_SIZE);
+    }
+
+    /** Reads Dolby Vision DM4 configured screen gain in tenths (5..20 => 0.5..2.0), or -1 if unavailable. */
+    public int getDolbyVisionTmaxGain() {
+        return tvReadInt(TV_TX_GET_DV_TMAX_GAIN);
+    }
+
+    /**
+     * Syncs screen gain & size into Dolby Vision DM4 tone mapping.
+     * Exact parameter order verified from xgimi_settings.apk: arg0=gainTenths (5..20), arg1=sizeInches (80..300).
+     */
+    public boolean setDolbyVisionTmax(int gainTenths, int sizeInches) {
+        synchronized (TV_LOCK) {
+            IBinder b = tvBinder;
+            if (b == null) return false;
+            Parcel d = obtainParcel(b), r = Parcel.obtain();
+            try {
+                d.writeInterfaceToken(TV_DESC);
+                d.writeInt(gainTenths);
+                d.writeInt(sizeInches);
+                if (!b.transact(TV_TX_SET_DV_TMAX, d, r, 0)) return false;
+                r.readException();
+                boolean ok = r.readBoolean();
+                Log.i(TAG, "setDolbyVisionTmax(gain=" + gainTenths + ", size=" + sizeInches + ") -> " + ok);
+                return ok;
+            } catch (Throwable t) {
+                Log.w(TAG, "setDolbyVisionTmax err: " + t.getMessage());
+                return false;
+            } finally { r.recycle(); d.recycle(); }
+        }
+    }
+
+    /** Reads Dolby Vision picture mode (0=Bright, 1=Dark/Soft, 2=Custom), or -1 if unavailable. */
+    public int getDolbyVisionPicMode() {
+        return tvReadInt(TV_TX_GET_DV_PIC_MODE);
+    }
+
+    /** Sets Dolby Vision picture mode (0=Bright, 1=Dark/Soft, 2=Custom). */
+    public boolean setDolbyVisionPicMode(int mode) {
+        synchronized (TV_LOCK) {
+            IBinder b = tvBinder;
+            if (b == null) return false;
+            Parcel d = obtainParcel(b), r = Parcel.obtain();
+            try {
+                d.writeInterfaceToken(TV_DESC);
+                d.writeInt(mode);
+                if (!b.transact(TV_TX_SET_DV_PIC_MODE, d, r, 0)) return false;
+                r.readException();
+                boolean ok = r.readBoolean();
+                Log.i(TAG, "setDolbyVisionPicMode(" + mode + ") -> " + ok);
+                return ok;
+            } catch (Throwable t) {
+                Log.w(TAG, "setDolbyVisionPicMode(" + mode + ") err: " + t.getMessage());
+                return false;
+            } finally { r.recycle(); d.recycle(); }
+        }
+    }
+
+    private int tvReadInt(int tx) {
+        synchronized (TV_LOCK) {
+            IBinder b = tvBinder;
+            if (b == null) return -1;
+            Parcel d = obtainParcel(b), r = Parcel.obtain();
+            try {
+                d.writeInterfaceToken(TV_DESC);
+                if (!b.transact(tx, d, r, 0)) return -1;
+                r.readException();
+                return r.readInt();
+            } catch (Throwable t) {
+                return -1;
             } finally { r.recycle(); d.recycle(); }
         }
     }

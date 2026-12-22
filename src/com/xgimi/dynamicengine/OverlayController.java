@@ -201,34 +201,61 @@ public final class OverlayController {
         mainHandler.post(() -> {
             if (hudVisible && hudText != null) {
                 if (snap.serviceRunning) {
-                    StringBuilder flags = new StringBuilder();
-                    if (snap.bypassActive) flags.append(" [BYPASS]");
-                    if (snap.staticUiHold) flags.append(" [HOLD]");
-                    if (snap.varianceAntiPumpFactor > 0.35) flags.append(" [AP]");
-                    if (snap.fastCutActive) flags.append(" [CUT]");
-                    if (snap.nativeDbleType == XgimiHardwareBridge.DBLE_TYPE_ON) flags.append(" [DBLE ON]");
-                    String toeStr = snap.lowEndLutLiftPct != 0
-                            ? (" Toe " + ConfigStore.lowEndLutLabel(snap.lowEndLutLiftPct)) : "";
-                    hudText.setText(String.format(Locale.US,
-                            "%s | APL %.1f%% P99.5 %.0f%% | Laser %d/%d (L=%.2f) | LUT %.2fx%s | FFTB %s%s",
-                            snap.isHdr ? "HDR10" : "SDR",
-                            snap.linearAplPct, snap.p995Pct,
-                            snap.appliedLaser, snap.ceilingLaser, snap.targetOpticalRatio,
-                            snap.linearGain, toeStr, snap.fftbState, flags.toString()));
+                    String dbleLbl = snap.nativeDbleType == XgimiHardwareBridge.DBLE_TYPE_ON ? "ON"
+                            : (snap.nativeDbleType == XgimiHardwareBridge.DBLE_TYPE_PAUSE ? "PAUSE"
+                            : ((snap.nativeDbleType == XgimiHardwareBridge.DBLE_TYPE_OFF
+                                    || snap.nativeDbleType == XgimiHardwareBridge.DBLE_TYPE_INSTANT_OFF) ? "OFF" : "--"));
+                    String dtmLbl = !snap.isHdr ? "SDR"
+                            : (snap.hdrDyTone == 1 ? "ON" : (snap.hdrDyTone == 0 ? "OFF" : "--"));
+                    if (snap.bypassActive) {
+                        hudText.setText(String.format(Locale.US,
+                                "%s | STOCK A/B | APL %.1f%% P99.5 %.0f%% | Laser: Native DBLE (Base %d) | DBLE %s | DTM %s",
+                                snap.isHdr ? "HDR10" : "SDR",
+                                snap.linearAplPct, snap.p995Pct,
+                                snap.ceilingLaser, dbleLbl, dtmLbl));
+                    } else {
+                        StringBuilder flags = new StringBuilder();
+                        if (snap.staticUiHold) flags.append(" [HOLD]");
+                        if (snap.varianceAntiPumpFactor > 0.35) flags.append(" [AP]");
+                        if (snap.fastCutActive) flags.append(" [CUT]");
+                        if (snap.nativeDbleType == XgimiHardwareBridge.DBLE_TYPE_ON) flags.append(" [DBLE ON]");
+                        String toeStr = snap.lowEndLutLiftPct != 0
+                                ? (" Toe " + ConfigStore.lowEndLutLabel(snap.lowEndLutLiftPct)) : "";
+                        hudText.setText(String.format(Locale.US,
+                                "%s | APL %.1f%% P99.5 %.0f%% | Laser %d/%d (L=%.2f) | LUT %.2fx%s | FFTB %s%s",
+                                XgimiHardwareBridge.hdrTypeLabel(snap.hdrType, snap.isHdr),
+                                snap.linearAplPct, snap.p995Pct,
+                                snap.appliedLaser, snap.ceilingLaser, snap.targetOpticalRatio,
+                                snap.linearGain, toeStr, snap.fftbState, flags.toString()));
+                    }
                 } else {
                     hudText.setText("DYN ENGINE: STOPPED (ENGINE OFF)");
                 }
             }
             if (panelVisible && panelTele != null) {
                 if (snap.serviceRunning) {
-                    panelTele.setText(String.format(Locale.US,
-                            "%s  APL=%.1f%%  P99.5=%.0f%%  PkRGB=%.0f%%  Max=%d\nLaser=%d/%d  LUT=%.2fx  Toe=%s  FFTB=%s%s",
-                            snap.isHdr ? "HDR10" : "SDR",
-                            snap.linearAplPct, snap.p995Pct, snap.p995PeakRgbPct, snap.maxRgb,
-                            snap.appliedLaser, snap.ceilingLaser, snap.linearGain,
-                            ConfigStore.lowEndLutLabel(snap.lowEndLutLiftPct),
-                            snap.fftbState,
-                            snap.bypassActive ? " [BYPASS]" : (snap.staticUiHold ? " [HOLD]" : "")));
+                    if (snap.bypassActive) {
+                        String dbleLbl = snap.nativeDbleType == XgimiHardwareBridge.DBLE_TYPE_ON ? "ON"
+                                : (snap.nativeDbleType == XgimiHardwareBridge.DBLE_TYPE_PAUSE ? "PAUSE"
+                                : ((snap.nativeDbleType == XgimiHardwareBridge.DBLE_TYPE_OFF
+                                        || snap.nativeDbleType == XgimiHardwareBridge.DBLE_TYPE_INSTANT_OFF) ? "OFF" : "--"));
+                        String dtmLbl = !snap.isHdr ? "SDR"
+                                : (snap.hdrDyTone == 1 ? "ON" : (snap.hdrDyTone == 0 ? "OFF" : "--"));
+                        panelTele.setText(String.format(Locale.US,
+                                "%s  APL=%.1f%%  P99.5=%.0f%%  PkRGB=%.0f%%  Max=%d\nSTOCK A/B  |  Laser: Native DBLE (Base %d)  |  DBLE=%s  DTM=%s",
+                                XgimiHardwareBridge.hdrTypeLabel(snap.hdrType, snap.isHdr),
+                                snap.linearAplPct, snap.p995Pct, snap.p995PeakRgbPct, snap.maxRgb,
+                                snap.ceilingLaser, dbleLbl, dtmLbl));
+                    } else {
+                        panelTele.setText(String.format(Locale.US,
+                                "%s  APL=%.1f%%  P99.5=%.0f%%  PkRGB=%.0f%%  Max=%d\nLaser=%d/%d  LUT=%.2fx  Toe=%s  FFTB=%s%s",
+                                XgimiHardwareBridge.hdrTypeLabel(snap.hdrType, snap.isHdr),
+                                snap.linearAplPct, snap.p995Pct, snap.p995PeakRgbPct, snap.maxRgb,
+                                snap.appliedLaser, snap.ceilingLaser, snap.linearGain,
+                                ConfigStore.lowEndLutLabel(snap.lowEndLutLiftPct),
+                                snap.fftbState,
+                                snap.staticUiHold ? " [HOLD]" : ""));
+                    }
                 } else {
                     panelTele.setText("Engine OFF — press [Engine: ON/OFF] to activate");
                 }
@@ -582,7 +609,8 @@ public final class OverlayController {
             if (cfg.webUiEnabled) {
                 boolean webLive = DynamicEngineService.isWebServerRunning();
                 panelWebPin.setText(String.format(Locale.US, "Web: http://%s:%d  |  PIN: %s",
-                        WebControlServer.getLocalLanIpv4(), cfg.webUiPort, cfg.webUiPin));
+                        WebControlServer.getLocalLanIpv4(), cfg.webUiPort,
+                        cfg.isWebPinActive() ? cfg.webUiPin : "OFF"));
                 panelWebPin.setTextColor(Color.parseColor(webLive ? "#4ADE80" : "#38BDF8"));
             } else {
                 panelWebPin.setText("Web Remote: OFF");
@@ -591,7 +619,7 @@ public final class OverlayController {
         }
         pBtnEngine.setText("Engine: " + (cfg.enabled ? "ON" : "OFF"));
         pBtnEngine.setTextColor(Color.parseColor(cfg.enabled ? "#4ADE80" : "#F87171"));
-        pBtnBypass.setText("A/B Bypass: " + (bypass ? "BYPASSED (RAW)" : "OFF (ACTIVE)"));
+        pBtnBypass.setText(bypass ? "A/B: STOCK (DBLE+DTM ON)" : "A/B: APP (DBLE+DTM OFF)");
         pBtnBypass.setTextColor(Color.parseColor(bypass ? "#FBBF24" : "#F1F5F9"));
         pBtnProfile.setText(String.format(Locale.US, "Editing Profile: %s (TV: %s)",
                 panelTargetHdr ? "HDR10" : "SDR", liveHdr ? "HDR10" : "SDR"));

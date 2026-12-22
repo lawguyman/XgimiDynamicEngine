@@ -6,12 +6,25 @@ import android.os.Process;
 import android.os.SystemClock;
 import android.util.Log;
 
+import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.FileReader;
 import java.io.IOException;
+import java.io.PrintStream;
+import java.io.RandomAccessFile;
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 
 import dalvik.system.PathClassLoader;
 
@@ -109,6 +122,7 @@ public final class VssLumaCapture implements AutoCloseable {
             "ld-android.so"
     };
 
+    private static final Object STDOUT_LOCK = new Object();
     private static ClassLoader sVssClassLoader;
     private static String sLoadedJarPath;
 
@@ -197,10 +211,34 @@ public final class VssLumaCapture implements AutoCloseable {
     public synchronized void open() throws IOException {
         if (opened) return;
         lastError = "";
+        String clinitLog = "";
         try {
             File nativeDir = stageNativeLibs(appContext);
             ClassLoader cl = getOrCreateClassLoader(appContext, nativeDir);
-            Class<?> vssClass = Class.forName("com.mediatek.VSSCapture.VSSCapture", true, cl);
+            Class<?> vssClass;
+            synchronized (STDOUT_LOCK) {
+                PrintStream origOut = System.out;
+                ByteArrayOutputStream cap = new ByteArrayOutputStream(512);
+                PrintStream tee = new PrintStream(cap, true, StandardCharsets.UTF_8.name()) {
+                    @Override
+                    public void write(int b) { super.write(b); origOut.write(b); }
+                    @Override
+                    public void write(byte[] buf, int off, int len) { super.write(buf, off, len); origOut.write(buf, off, len); }
+                };
+                System.setOut(tee);
+                try {
+                    vssClass = Class.forName("com.mediatek.VSSCapture.VSSCapture", true, cl);
+                } finally {
+                    System.setOut(origOut);
+                }
+                String captured = cap.toString(StandardCharsets.UTF_8.name());
+                for (String line : captured.split("\r?\n")) {
+                    if (line.contains("loadLibrary") && line.contains("fail")) {
+                        clinitLog = line.trim();
+                        break;
+                    }
+                }
+            }
             Object inst = vssClass.getConstructor().newInstance();
             Method initMethod = vssClass.getMethod("initMtvSS");
             Method discMethod = vssClass.getMethod("disConnectEx", int.class);
@@ -247,7 +285,18 @@ public final class VssLumaCapture implements AutoCloseable {
             cutScorePos = 0;
             Log.i(TAG, "Opened " + getBackendLabel() + " via " + sLoadedJarPath);
         } catch (Throwable t) {
-            lastError = describeThrowable(t);
+            Throwable root = t;
+            while (root.getCause() != null && root.getCause() != root) root = root.getCause();
+            if (root instanceof LinkageError) {
+                synchronized (VssLumaCapture.class) {
+                    sVssClassLoader = null;
+                }
+            }
+            String desc = describeThrowable(t);
+            if (!clinitLog.isEmpty()) {
+                desc = desc + " [clinit: " + clinitLog + "]";
+            }
+            lastError = desc;
             closeQuietly();
             throw new IOException("VSSCapture open failed: " + lastError, t);
         }
@@ -671,7 +720,7 @@ public final class VssLumaCapture implements AutoCloseable {
             int accum = 0;
             double linSum = 0.0;
             double lstarSum = 0.0;
-            double peakNits = Math.max(50.0, (double) measuredPeakNits);
+            double peakNits = Math.max(15.0, (double) measuredPeakNits);
             int p10 = -1, p50 = -1, p75 = -1, p90 = -1, p95 = -1, p99 = -1, p995 = -1;
             for (int i = 0; i < 256; i++) {
                 int c = hist256[i];
@@ -917,9 +966,215 @@ public final class VssLumaCapture implements AutoCloseable {
         return sVssClassLoader;
     }
 
+    private static final String[] CORE_PUBLIC_LIBS = {
+            "libc.so", "libm.so", "libdl.so", "liblog.so", "libbinder_ndk.so",
+            "libz.so", "libnativewindow.so", "libsync.so", "libandroid.so",
+            "libGLESv1_CM.so", "libGLESv2.so", "libGLESv3.so", "libEGL.so",
+            "libvulkan.so", "libmediandk.so", "libnativehelper.so", "libstdc++.so",
+            "libicu.so", "libicuuc.so", "libicui18n.so", "libaaudio.so",
+            "libamidi.so", "libcamera2ndk.so", "libjnigraphics.so", "libneuralnetworks.so",
+            "libOpenMAXAL.so", "libOpenSLES.so", "libRS.so", "libwebviewchromium_plat_support.so"
+    };
+
+    static Set<String> loadPublicLibraries() {
+        Set<String> pub = new HashSet<>(Arrays.asList(CORE_PUBLIC_LIBS));
+        File pubFile = new File("/system/etc/public.libraries.txt");
+        if (pubFile.isFile() && pubFile.canRead()) {
+            try (BufferedReader br = new BufferedReader(new FileReader(pubFile))) {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    line = line.trim();
+                    if (line.isEmpty() || line.startsWith("#")) continue;
+                    int sp = line.indexOf(' ');
+                    if (sp > 0) line = line.substring(0, sp).trim();
+                    if (line.endsWith(".so")) pub.add(line);
+                }
+            } catch (IOException ignored) {}
+        }
+        return pub;
+    }
+
+    private static List<String> buildSearchDirs(boolean is64, boolean preferVendor) {
+        String libSub = is64 ? "lib64" : "lib";
+        List<String> apexDirs = new ArrayList<>();
+        File apexRoot = new File("/apex");
+        File[] apexEntries = apexRoot.listFiles();
+        if (apexEntries != null) {
+            Arrays.sort(apexEntries);
+            for (File e : apexEntries) {
+                if (e.isDirectory() && e.getName().startsWith("com.android.vndk.") && !e.getName().contains("@")) {
+                    File sub = new File(e, libSub);
+                    if (sub.isDirectory()) apexDirs.add(sub.getAbsolutePath());
+                }
+            }
+        }
+        String bionicDir = "/apex/com.android.runtime/" + libSub + "/bionic";
+        List<String> dirs = new ArrayList<>();
+        if (preferVendor) {
+            dirs.add("/vendor/" + libSub);
+            dirs.add("/odm/" + libSub);
+            dirs.add("/system_ext/" + libSub);
+            dirs.add("/system/" + libSub);
+            dirs.addAll(apexDirs);
+            dirs.add(bionicDir);
+        } else {
+            dirs.add("/system/" + libSub);
+            dirs.addAll(apexDirs);
+            dirs.add(bionicDir);
+            dirs.add("/system_ext/" + libSub);
+            dirs.add("/vendor/" + libSub);
+            dirs.add("/odm/" + libSub);
+        }
+        return dirs;
+    }
+
+    private static boolean isVendorLibraryName(String libName) {
+        return "libvsscapture.so".equals(libName)
+                || libName.startsWith("libmtk")
+                || libName.startsWith("vendor.");
+    }
+
+    private static File findReadableLib(String libName, boolean is64) {
+        for (String dir : buildSearchDirs(is64, isVendorLibraryName(libName))) {
+            File cand = new File(dir, libName);
+            if (cand.isFile() && cand.canRead()) return cand;
+        }
+        return null;
+    }
+
+    private static void copyLibIfNeeded(File src, File dir, byte[] copyBuf) throws IOException {
+        File dst = new File(dir, src.getName());
+        if (dst.isFile() && dst.length() == src.length()) return;
+        File tmp = new File(dir, src.getName() + ".tmp");
+        try (FileInputStream fis = new FileInputStream(src);
+             FileOutputStream fos = new FileOutputStream(tmp)) {
+            int n;
+            while ((n = fis.read(copyBuf)) != -1) fos.write(copyBuf, 0, n);
+        }
+        tmp.setReadOnly();
+        if (dst.exists()) dst.delete();
+        if (!tmp.renameTo(dst)) throw new IOException("Failed to stage " + src.getName());
+    }
+
+    /** Minimal pure-Java ELF32/ELF64 little-endian DT_NEEDED parser. Returns empty list on non-ELF/error. */
+    static List<String> parseElfNeeded(File elfFile) {
+        if (elfFile == null || !elfFile.isFile() || !elfFile.canRead()) return Collections.emptyList();
+        try (RandomAccessFile raf = new RandomAccessFile(elfFile, "r")) {
+            long fileLen = raf.length();
+            if (fileLen < 64) return Collections.emptyList();
+            byte[] eh = new byte[64];
+            raf.readFully(eh);
+            if (eh[0] != 0x7F || eh[1] != 'E' || eh[2] != 'L' || eh[3] != 'F') return Collections.emptyList();
+            int elfClass = eh[4] & 0xFF; // 1 = ELF32, 2 = ELF64
+            int dataEnc = eh[5] & 0xFF;  // 1 = little-endian
+            if (dataEnc != 1 || (elfClass != 1 && elfClass != 2)) return Collections.emptyList();
+
+            boolean is64 = (elfClass == 2);
+            long ePhoff = is64 ? readU64Le(eh, 32) : readU32Le(eh, 28);
+            int ePhentsize = readU16Le(eh, is64 ? 54 : 42);
+            int ePhnum = readU16Le(eh, is64 ? 56 : 44);
+            if (ePhoff <= 0 || ePhentsize < (is64 ? 56 : 32) || ePhnum <= 0 || ePhnum > 256) {
+                return Collections.emptyList();
+            }
+
+            List<long[]> loads = new ArrayList<>(); // [vaddr, memsz, offset, filesz]
+            long dynOffset = -1, dynSize = 0;
+            byte[] ph = new byte[ePhentsize];
+            for (int i = 0; i < ePhnum; i++) {
+                long pos = ePhoff + (long) i * ePhentsize;
+                if (pos + ePhentsize > fileLen) break;
+                raf.seek(pos);
+                raf.readFully(ph);
+                long pType = readU32Le(ph, 0);
+                long pOff, pVaddr, pFilesz, pMemsz;
+                if (is64) {
+                    pOff = readU64Le(ph, 8);
+                    pVaddr = readU64Le(ph, 16);
+                    pFilesz = readU64Le(ph, 32);
+                    pMemsz = readU64Le(ph, 40);
+                } else {
+                    pOff = readU32Le(ph, 4);
+                    pVaddr = readU32Le(ph, 8);
+                    pFilesz = readU32Le(ph, 16);
+                    pMemsz = readU32Le(ph, 20);
+                }
+                if (pType == 1) { // PT_LOAD
+                    loads.add(new long[]{pVaddr, pMemsz, pOff, pFilesz});
+                } else if (pType == 2) { // PT_DYNAMIC
+                    dynOffset = pOff;
+                    dynSize = pFilesz;
+                }
+            }
+            if (dynOffset < 0 || dynSize <= 0 || dynOffset + dynSize > fileLen) {
+                return Collections.emptyList();
+            }
+
+            int entSize = is64 ? 16 : 8;
+            int count = (int) Math.min(4096, dynSize / entSize);
+            long strTabVaddr = -1;
+            long strSz = 0;
+            List<Long> neededOffs = new ArrayList<>();
+            byte[] dyn = new byte[count * entSize];
+            raf.seek(dynOffset);
+            raf.readFully(dyn);
+            for (int i = 0; i < count; i++) {
+                int base = i * entSize;
+                long tag = is64 ? readU64Le(dyn, base) : readU32Le(dyn, base);
+                long val = is64 ? readU64Le(dyn, base + 8) : readU32Le(dyn, base + 4);
+                if (tag == 0) break; // DT_NULL
+                else if (tag == 1) neededOffs.add(val); // DT_NEEDED
+                else if (tag == 5) strTabVaddr = val;  // DT_STRTAB
+                else if (tag == 10) strSz = val;       // DT_STRSZ
+            }
+            if (neededOffs.isEmpty() || strTabVaddr < 0) return Collections.emptyList();
+
+            long strFileOff = -1;
+            for (long[] seg : loads) {
+                if (strTabVaddr >= seg[0] && strTabVaddr < seg[0] + Math.max(seg[1], seg[3])) {
+                    strFileOff = seg[2] + (strTabVaddr - seg[0]);
+                    break;
+                }
+            }
+            if (strFileOff < 0 || strFileOff >= fileLen) return Collections.emptyList();
+            int readLen = (int) Math.min(fileLen - strFileOff, (strSz > 0 && strSz <= 1024 * 1024) ? strSz : 65536);
+            byte[] strTab = new byte[readLen];
+            raf.seek(strFileOff);
+            raf.readFully(strTab);
+
+            List<String> needed = new ArrayList<>();
+            for (long offLong : neededOffs) {
+                int off = (int) offLong;
+                if (off < 0 || off >= strTab.length) continue;
+                int end = off;
+                while (end < strTab.length && strTab[end] != 0) end++;
+                if (end > off) {
+                    String name = new String(strTab, off, end - off, StandardCharsets.US_ASCII);
+                    if (!name.isEmpty()) needed.add(name);
+                }
+            }
+            return needed;
+        } catch (IOException ignored) {
+            return Collections.emptyList();
+        }
+    }
+
+    private static int readU16Le(byte[] b, int o) {
+        return (b[o] & 0xFF) | ((b[o + 1] & 0xFF) << 8);
+    }
+
+    private static long readU32Le(byte[] b, int o) {
+        return (b[o] & 0xFFL)
+                | ((b[o + 1] & 0xFFL) << 8)
+                | ((b[o + 2] & 0xFFL) << 16)
+                | ((b[o + 3] & 0xFFL) << 24);
+    }
+
+    private static long readU64Le(byte[] b, int o) {
+        return readU32Le(b, o) | (readU32Le(b, o + 4) << 32);
+    }
+
     private static File stageNativeLibs(Context ctx) throws IOException {
         boolean is64 = Process.is64Bit();
-        String libSub = is64 ? "lib64" : "lib";
         String buildId = Build.FINGERPRINT + ":" + Build.TIME;
         String dirName = "vss-native-" + Integer.toHexString(buildId.hashCode())
                 + (is64 ? "-64" : "-32");
@@ -941,29 +1196,51 @@ public final class VssLumaCapture implements AutoCloseable {
                 }
             }
         }
-        boolean foundPrimary = false;
-        byte[] copyBuf = new byte[65536];
-        for (String libName : NATIVE_LIB_NAMES) {
-            File vendorCand = new File("/vendor/" + libSub + "/" + libName);
-            File sysCand = new File("/system/" + libSub + "/" + libName);
-            File src = (vendorCand.isFile() && vendorCand.canRead()) ? vendorCand : sysCand;
-            if (!src.isFile() || !src.canRead()) continue;
-            if ("libvsscapture.so".equals(libName)) foundPrimary = true;
-            File dst = new File(dir, libName);
-            if (dst.isFile() && dst.length() == src.length()) continue;
-            File tmp = new File(dir, libName + ".tmp");
-            try (FileInputStream fis = new FileInputStream(src);
-                 FileOutputStream fos = new FileOutputStream(tmp)) {
-                int n;
-                while ((n = fis.read(copyBuf)) != -1) fos.write(copyBuf, 0, n);
-            }
-            tmp.setReadOnly();
-            if (dst.exists()) dst.delete();
-            if (!tmp.renameTo(dst)) throw new IOException("Failed to stage " + libName);
-        }
-        if (!foundPrimary) {
+
+        File primary = findReadableLib("libvsscapture.so", is64);
+        if (primary == null) {
             throw new IOException("libvsscapture.so missing or unreadable");
         }
+
+        Set<String> publicLibs = loadPublicLibraries();
+        byte[] copyBuf = new byte[65536];
+        List<String> rootDeps = parseElfNeeded(primary);
+        if (rootDeps.isEmpty()) {
+            // Fallback to known MT5877 list if ELF parsing fails unexpectedly
+            for (String libName : NATIVE_LIB_NAMES) {
+                File src = findReadableLib(libName, is64);
+                if (src != null) copyLibIfNeeded(src, dir, copyBuf);
+            }
+            return dir;
+        }
+
+        Set<String> visited = new HashSet<>();
+        ArrayDeque<String[]> queue = new ArrayDeque<>(); // [libName, parentName]
+        copyLibIfNeeded(primary, dir, copyBuf);
+        visited.add("libvsscapture.so");
+        for (String dep : rootDeps) {
+            if (!publicLibs.contains(dep) && visited.add(dep)) {
+                queue.add(new String[]{dep, "libvsscapture.so"});
+            }
+        }
+
+        while (!queue.isEmpty()) {
+            String[] item = queue.poll();
+            String libName = item[0];
+            String parent = item[1];
+            File src = findReadableLib(libName, is64);
+            if (src == null) {
+                throw new IOException("Missing/unreadable native dependency: " + libName + " (needed by " + parent + ")");
+            }
+            copyLibIfNeeded(src, dir, copyBuf);
+            for (String dep : parseElfNeeded(src)) {
+                if (!publicLibs.contains(dep) && visited.add(dep)) {
+                    queue.add(new String[]{dep, libName});
+                }
+            }
+        }
+        Log.i(TAG, String.format(Locale.US, "Staged %d VSS native libs (%s) in %s",
+                visited.size(), is64 ? "64-bit" : "32-bit", dir.getName()));
         return dir;
     }
 

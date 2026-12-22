@@ -14,6 +14,7 @@ final class SettingsCodec {
 
     /** Machine calibration and display options: kept in backups, but never changed by a preset. */
     private static final Set<String> NOT_IN_PRESETS = new HashSet<>(Arrays.asList(
+            "screenSizeInches", "screenGainPct",
             "measuredPeakNits", "laserCurveMode", "rgbTrimMode",
             "lowLaserRedTrimPct", "lowLaserGreenTrimPct", "lowLaserBlueTrimPct",
             "hudEnabled", "blockNativeDble",
@@ -24,11 +25,18 @@ final class SettingsCodec {
     static final class Backup {
         ConfigStore.Settings settings;
         PresetBook presets; // null if the file has none
+        ProfilePresets profilePresets; // null if the file has none
     }
 
     /** Everything worth backing up. The PIN, web port and engine on/off state are deliberately left out. */
     private static Map<String, Object> toMap(ConfigStore.Settings s) {
         Map<String, Object> m = new LinkedHashMap<>();
+        m.put("screenSizeInches", s.screenSizeInches);
+        m.put("screenGainPct", s.screenGainPct);
+        m.put("hdrLookMode", s.hdrLookMode);
+        m.put("hdr10pLookMode", s.hdr10pLookMode);
+        m.put("dvLookMode", s.dvLookMode);
+        m.put("sdrLookMode", s.sdrLookMode);
         m.put("sdrDimmingFloor", s.sdrDimmingFloor);
         m.put("sdrDimmingStrength", s.sdrDimmingStrength);
         m.put("sdrLutCompensationEnabled", s.sdrLutCompensationEnabled);
@@ -36,6 +44,7 @@ final class SettingsCodec {
         m.put("sdrKneeMode", s.sdrKneeMode);
         m.put("sdrManualKneeInputPct", s.sdrManualKneeInputPct);
         m.put("sdrLowEndLutLiftPct", s.sdrLowEndLutLiftPct);
+        m.put("sdrToeMode", s.sdrToeMode);
         m.put("sdrLutMode", s.sdrLutMode);
         m.put("hdrDimmingFloor", s.hdrDimmingFloor);
         m.put("hdrDimmingStrength", s.hdrDimmingStrength);
@@ -44,6 +53,23 @@ final class SettingsCodec {
         m.put("hdrKneeMode", s.hdrKneeMode);
         m.put("hdrManualKneeInputPct", s.hdrManualKneeInputPct);
         m.put("hdrLowEndLutLiftPct", s.hdrLowEndLutLiftPct);
+        m.put("hdrToeMode", s.hdrToeMode);
+        m.put("hdr10pDimmingFloor", s.hdr10pDimmingFloor);
+        m.put("hdr10pDimmingStrength", s.hdr10pDimmingStrength);
+        m.put("hdr10pLutCompensationEnabled", s.hdr10pLutCompensationEnabled);
+        m.put("hdr10pHighlightKneePct", s.hdr10pHighlightKneePct);
+        m.put("hdr10pKneeMode", s.hdr10pKneeMode);
+        m.put("hdr10pManualKneeInputPct", s.hdr10pManualKneeInputPct);
+        m.put("hdr10pLowEndLutLiftPct", s.hdr10pLowEndLutLiftPct);
+        m.put("hdr10pToeMode", s.hdr10pToeMode);
+        m.put("dvDimmingFloor", s.dvDimmingFloor);
+        m.put("dvDimmingStrength", s.dvDimmingStrength);
+        m.put("dvLutCompensationEnabled", s.dvLutCompensationEnabled);
+        m.put("dvHighlightKneePct", s.dvHighlightKneePct);
+        m.put("dvKneeMode", s.dvKneeMode);
+        m.put("dvManualKneeInputPct", s.dvManualKneeInputPct);
+        m.put("dvLowEndLutLiftPct", s.dvLowEndLutLiftPct);
+        m.put("dvToeMode", s.dvToeMode);
         m.put("brightenSpeed", s.brightenSpeed);
         m.put("dimSpeed", s.dimSpeed);
         m.put("fftbEnabled", s.fftbEnabled);
@@ -95,11 +121,18 @@ final class SettingsCodec {
     }
 
     static String exportBackup(ConfigStore.Settings s, PresetBook presets) {
+        return exportBackup(s, presets, null);
+    }
+
+    static String exportBackup(ConfigStore.Settings s, PresetBook presets, ProfilePresets profilePresets) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("format", BACKUP_FORMAT);
         m.put("formatVersion", BACKUP_VERSION);
         m.putAll(toMap(s));
         m.put("presets", presets.toJson());
+        if (profilePresets != null) {
+            m.put("profilePresets", profilePresets.toJson());
+        }
         return toJson(m);
     }
 
@@ -117,6 +150,11 @@ final class SettingsCodec {
         if (presets != null) {
             if (!(presets instanceof String)) throw new IllegalArgumentException("Invalid presets");
             b.presets = PresetBook.parse((String) presets);
+        }
+        Object pp = m.get("profilePresets");
+        if (pp != null) {
+            if (!(pp instanceof String)) throw new IllegalArgumentException("Invalid profilePresets");
+            b.profilePresets = ProfilePresets.parse((String) pp, current);
         }
         m.keySet().retainAll(toMap(current).keySet());
         b.settings = current.copy();
@@ -141,6 +179,70 @@ final class SettingsCodec {
             Boolean v = asBool(json.get("enabled"));
             if (v == null) return "Invalid enabled";
             next.enabled = v;
+        }
+        boolean screenChanged = false;
+        boolean hdrLookChanged = false;
+        boolean hdr10pLookChanged = false;
+        boolean dvLookChanged = false;
+        boolean sdrLookChanged = false;
+        if (json.containsKey("screenSizeInches")) {
+            Integer v = asInt(json.get("screenSizeInches"));
+            if (v == null) return "Invalid screenSizeInches";
+            next.screenSizeInches = ConfigStore.clamp(v, ConfigStore.SCREEN_SIZE_MIN, ConfigStore.SCREEN_SIZE_MAX);
+            screenChanged = true;
+        }
+        if (json.containsKey("screenGainPct")) {
+            Integer v = asInt(json.get("screenGainPct"));
+            if (v == null) return "Invalid screenGainPct";
+            next.screenGainPct = ConfigStore.clamp(v, ConfigStore.SCREEN_GAIN_PCT_MIN, ConfigStore.SCREEN_GAIN_PCT_MAX);
+            screenChanged = true;
+        }
+        if (json.containsKey("hdrLookMode")) {
+            Integer v = asInt(json.get("hdrLookMode"));
+            if (v == null) return "Invalid hdrLookMode";
+            next.hdrLookMode = ConfigStore.clamp(v, ConfigStore.LOOK_DARK, ConfigStore.LOOK_BRIGHT);
+            hdrLookChanged = true;
+        }
+        if (json.containsKey("hdr10pLookMode")) {
+            Integer v = asInt(json.get("hdr10pLookMode"));
+            if (v == null) return "Invalid hdr10pLookMode";
+            next.hdr10pLookMode = ConfigStore.clamp(v, ConfigStore.LOOK_DARK, ConfigStore.LOOK_BRIGHT);
+            hdr10pLookChanged = true;
+        }
+        if (json.containsKey("dvLookMode")) {
+            Integer v = asInt(json.get("dvLookMode"));
+            if (v == null) return "Invalid dvLookMode";
+            next.dvLookMode = ConfigStore.clamp(v, ConfigStore.LOOK_DARK, ConfigStore.LOOK_BRIGHT);
+            dvLookChanged = true;
+        }
+        if (json.containsKey("sdrLookMode")) {
+            Integer v = asInt(json.get("sdrLookMode"));
+            if (v == null) return "Invalid sdrLookMode";
+            next.sdrLookMode = ConfigStore.clamp(v, ConfigStore.LOOK_DARK, ConfigStore.LOOK_BRIGHT);
+            sdrLookChanged = true;
+        }
+        if (json.containsKey("irisMode")) {
+            Integer v = asInt(json.get("irisMode"));
+            if (v == null) return "Invalid irisMode";
+            next.applyIrisPreset(v);
+            screenChanged = true;
+        }
+        // Recalculate photometric baseline first so any explicit manual overrides in the same patch win
+        if (screenChanged && !json.containsKey("hdrDimmingFloor")
+                && !json.containsKey("sdrDimmingFloor") && !json.containsKey("measuredPeakNits")) {
+            ConfigStore.applyScreenBaselineBoth(next, false);
+        }
+        if (hdrLookChanged && !json.containsKey("hdrDimmingFloor")) {
+            ConfigStore.applyScreenLookBaseline(next, ConfigStore.PROFILE_HDR10, !json.containsKey("hdrHighlightKneePct"), false);
+        }
+        if (hdr10pLookChanged && !json.containsKey("hdr10pDimmingFloor")) {
+            ConfigStore.applyScreenLookBaseline(next, ConfigStore.PROFILE_HDR10_PLUS, !json.containsKey("hdr10pHighlightKneePct"), false);
+        }
+        if (dvLookChanged && !json.containsKey("dvDimmingFloor")) {
+            ConfigStore.applyScreenLookBaseline(next, ConfigStore.PROFILE_DOLBY_VISION, !json.containsKey("dvHighlightKneePct"), false);
+        }
+        if (sdrLookChanged && !json.containsKey("sdrDimmingFloor")) {
+            ConfigStore.applyScreenLookBaseline(next, ConfigStore.PROFILE_SDR, !json.containsKey("sdrHighlightKneePct"), false);
         }
         if (json.containsKey("sdrDimmingFloor")) {
             Integer v = asInt(json.get("sdrDimmingFloor"));
@@ -177,6 +279,11 @@ final class SettingsCodec {
             Integer v = asInt(json.get("sdrLowEndLutLiftPct"));
             if (v == null) return "Invalid sdrLowEndLutLiftPct";
             next.sdrLowEndLutLiftPct = ConfigStore.clamp(v, ConfigStore.LOW_END_LUT_MIN, ConfigStore.LOW_END_LUT_MAX);
+        }
+        if (json.containsKey("sdrToeMode")) {
+            Integer v = asInt(json.get("sdrToeMode"));
+            if (v == null) return "Invalid sdrToeMode";
+            next.sdrToeMode = ConfigStore.clamp(v, ConfigStore.TOE_MODE_CONSTANT, ConfigStore.TOE_MODE_DYNAMIC);
         }
         if (json.containsKey("sdrLutMode")) {
             Integer v = asInt(json.get("sdrLutMode"));
@@ -218,6 +325,93 @@ final class SettingsCodec {
             Integer v = asInt(json.get("hdrLowEndLutLiftPct"));
             if (v == null) return "Invalid hdrLowEndLutLiftPct";
             next.hdrLowEndLutLiftPct = ConfigStore.clamp(v, ConfigStore.LOW_END_LUT_MIN, ConfigStore.LOW_END_LUT_MAX);
+        }
+        if (json.containsKey("hdrToeMode")) {
+            Integer v = asInt(json.get("hdrToeMode"));
+            if (v == null) return "Invalid hdrToeMode";
+            next.hdrToeMode = ConfigStore.clamp(v, ConfigStore.TOE_MODE_CONSTANT, ConfigStore.TOE_MODE_DYNAMIC);
+        }
+        if (json.containsKey("hdr10pDimmingFloor")) {
+            Integer v = asInt(json.get("hdr10pDimmingFloor"));
+            if (v == null) return "Invalid hdr10pDimmingFloor";
+            next.hdr10pDimmingFloor = ConfigStore.clamp(v, 3, 300);
+        }
+        if (json.containsKey("hdr10pDimmingStrength")) {
+            Integer v = asInt(json.get("hdr10pDimmingStrength"));
+            if (v == null) return "Invalid hdr10pDimmingStrength";
+            next.hdr10pDimmingStrength = ConfigStore.clamp(v, ConfigStore.STRENGTH_SUBTLE, ConfigStore.STRENGTH_DEEP);
+            next.hdr10pMaxLinearGain = (float) ConfigStore.defaultMaxGainForStrength(next.hdr10pDimmingStrength);
+        }
+        if (json.containsKey("hdr10pLutCompensationEnabled")) {
+            Boolean v = asBool(json.get("hdr10pLutCompensationEnabled"));
+            if (v == null) return "Invalid hdr10pLutCompensationEnabled";
+            next.hdr10pLutCompensationEnabled = v;
+        }
+        if (json.containsKey("hdr10pHighlightKneePct")) {
+            Integer v = asInt(json.get("hdr10pHighlightKneePct"));
+            if (v == null) return "Invalid hdr10pHighlightKneePct";
+            next.hdr10pHighlightKneePct = ConfigStore.snapKnee(v);
+        }
+        if (json.containsKey("hdr10pKneeMode")) {
+            Integer v = asInt(json.get("hdr10pKneeMode"));
+            if (v == null) return "Invalid hdr10pKneeMode";
+            next.hdr10pKneeMode = ConfigStore.clamp(v, ConfigStore.KNEE_MODE_ADAPTIVE, ConfigStore.KNEE_MODE_MANUAL_INPUT);
+        }
+        if (json.containsKey("hdr10pManualKneeInputPct")) {
+            Integer v = asInt(json.get("hdr10pManualKneeInputPct"));
+            if (v == null) return "Invalid hdr10pManualKneeInputPct";
+            next.hdr10pManualKneeInputPct = ConfigStore.clampManualKnee(v);
+        }
+        if (json.containsKey("hdr10pLowEndLutLiftPct")) {
+            Integer v = asInt(json.get("hdr10pLowEndLutLiftPct"));
+            if (v == null) return "Invalid hdr10pLowEndLutLiftPct";
+            next.hdr10pLowEndLutLiftPct = ConfigStore.clamp(v, ConfigStore.LOW_END_LUT_MIN, ConfigStore.LOW_END_LUT_MAX);
+        }
+        if (json.containsKey("hdr10pToeMode")) {
+            Integer v = asInt(json.get("hdr10pToeMode"));
+            if (v == null) return "Invalid hdr10pToeMode";
+            next.hdr10pToeMode = ConfigStore.clamp(v, ConfigStore.TOE_MODE_CONSTANT, ConfigStore.TOE_MODE_DYNAMIC);
+        }
+        if (json.containsKey("dvDimmingFloor")) {
+            Integer v = asInt(json.get("dvDimmingFloor"));
+            if (v == null) return "Invalid dvDimmingFloor";
+            next.dvDimmingFloor = ConfigStore.clamp(v, 3, 300);
+        }
+        if (json.containsKey("dvDimmingStrength")) {
+            Integer v = asInt(json.get("dvDimmingStrength"));
+            if (v == null) return "Invalid dvDimmingStrength";
+            next.dvDimmingStrength = ConfigStore.clamp(v, ConfigStore.STRENGTH_SUBTLE, ConfigStore.STRENGTH_DEEP);
+            next.dvMaxLinearGain = (float) ConfigStore.defaultMaxGainForStrength(next.dvDimmingStrength);
+        }
+        if (json.containsKey("dvLutCompensationEnabled")) {
+            Boolean v = asBool(json.get("dvLutCompensationEnabled"));
+            if (v == null) return "Invalid dvLutCompensationEnabled";
+            next.dvLutCompensationEnabled = v;
+        }
+        if (json.containsKey("dvHighlightKneePct")) {
+            Integer v = asInt(json.get("dvHighlightKneePct"));
+            if (v == null) return "Invalid dvHighlightKneePct";
+            next.dvHighlightKneePct = ConfigStore.snapKnee(v);
+        }
+        if (json.containsKey("dvKneeMode")) {
+            Integer v = asInt(json.get("dvKneeMode"));
+            if (v == null) return "Invalid dvKneeMode";
+            next.dvKneeMode = ConfigStore.clamp(v, ConfigStore.KNEE_MODE_ADAPTIVE, ConfigStore.KNEE_MODE_MANUAL_INPUT);
+        }
+        if (json.containsKey("dvManualKneeInputPct")) {
+            Integer v = asInt(json.get("dvManualKneeInputPct"));
+            if (v == null) return "Invalid dvManualKneeInputPct";
+            next.dvManualKneeInputPct = ConfigStore.clampManualKnee(v);
+        }
+        if (json.containsKey("dvLowEndLutLiftPct")) {
+            Integer v = asInt(json.get("dvLowEndLutLiftPct"));
+            if (v == null) return "Invalid dvLowEndLutLiftPct";
+            next.dvLowEndLutLiftPct = ConfigStore.clamp(v, ConfigStore.LOW_END_LUT_MIN, ConfigStore.LOW_END_LUT_MAX);
+        }
+        if (json.containsKey("dvToeMode")) {
+            Integer v = asInt(json.get("dvToeMode"));
+            if (v == null) return "Invalid dvToeMode";
+            next.dvToeMode = ConfigStore.clamp(v, ConfigStore.TOE_MODE_CONSTANT, ConfigStore.TOE_MODE_DYNAMIC);
         }
         if (json.containsKey("laserCurveMode")) {
             Integer v = asInt(json.get("laserCurveMode"));
@@ -299,11 +493,6 @@ final class SettingsCodec {
             Boolean v = asBool(json.get("opticalScatterGuardEnabled"));
             if (v == null) return "Invalid opticalScatterGuardEnabled";
             next.opticalScatterGuardEnabled = v;
-        }
-        if (json.containsKey("irisMode")) {
-            Integer v = asInt(json.get("irisMode"));
-            if (v == null) return "Invalid irisMode";
-            next.applyIrisPreset(v);
         }
         if (json.containsKey("nativeContrastRatio")) {
             Integer v = asInt(json.get("nativeContrastRatio"));

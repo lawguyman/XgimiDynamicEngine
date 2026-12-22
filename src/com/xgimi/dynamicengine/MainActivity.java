@@ -133,7 +133,7 @@ public final class MainActivity extends Activity {
         LinearLayout titleBox = new LinearLayout(this);
         titleBox.setOrientation(LinearLayout.VERTICAL);
         TextView tvTitle = new TextView(this);
-        tvTitle.setText("XGIMI Dynamic Engine v1.6.0");
+        tvTitle.setText("XGIMI Dynamic Engine v1.7.0");
         tvTitle.setTextColor(Color.parseColor("#F1F5F9"));
         tvTitle.setTextSize(20f);
         tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
@@ -361,7 +361,14 @@ public final class MainActivity extends Activity {
             commitConfig();
         });
         btnRotatePin = makeButton(v -> {
-            settings.webUiPin = store.rotateWebUiPin();
+            if (settings.isWebPinActive()) {
+                store.clearWebUiPin();
+                settings.webUiPinEnabled = false;
+                settings.webUiPin = "";
+            } else {
+                settings.webUiPin = store.rotateWebUiPin();
+                settings.webUiPinEnabled = true;
+            }
             DynamicEngineService.invalidateWebSessions();
             commitConfig();
         });
@@ -420,7 +427,7 @@ public final class MainActivity extends Activity {
         btnMaster.setText(settings.enabled ? "ENGINE: ON" : "ENGINE: OFF");
         btnMaster.setTextColor(Color.parseColor(settings.enabled ? "#4ADE80" : "#F87171"));
         boolean bypass = DynamicEngineService.isBypassActive();
-        btnBypass.setText("Instant A/B Bypass: " + (bypass ? "BYPASSED (RAW)" : "OFF (ACTIVE)"));
+        btnBypass.setText(bypass ? "A/B: STOCK (DBLE+DTM ON)" : "A/B: APP (DBLE+DTM OFF)");
         btnBypass.setTextColor(Color.parseColor(bypass ? "#FBBF24" : "#F1F5F9"));
 
         boolean hdrLive = lastHdrActive;
@@ -453,9 +460,10 @@ public final class MainActivity extends Activity {
         btnDimSpeed.setText("Dim Speed: " + ConfigStore.transitionSpeedLabel(settings.dimSpeed));
         btnScatterGuard.setText("ANSI Scatter Guard (Opt): " + (settings.opticalScatterGuardEnabled ? "ON" : "OFF"));
         btnScatterGuard.setTextColor(Color.parseColor(settings.opticalScatterGuardEnabled ? "#4ADE80" : "#F1F5F9"));
-        btnIrisMode.setText(String.format(Locale.US, "Iris Profile: %s (%d:1 / %d:1)",
+        btnIrisMode.setText(String.format(Locale.US, "Iris: %s (%d lm) | %d\" %.2fG",
                 ConfigStore.irisModeLabel(settings.irisMode),
-                settings.nativeContrastRatio, settings.ansiContrastRatio));
+                ConfigStore.irisMeasuredLumens(settings.irisMode),
+                settings.screenSizeInches, settings.screenGainPct / 100.0));
         btnIrisMode.setVisibility(settings.opticalScatterGuardEnabled ? View.VISIBLE : View.GONE);
         btnTrimMode.setText("RGB Trim Weighting: " + ConfigStore.rgbTrimModeLabel(settings.rgbTrimMode));
         btnTrimRed.setText(String.format(Locale.US, "Low-Laser Red Trim: %+d%%", settings.lowLaserRedTrimPct));
@@ -470,14 +478,16 @@ public final class MainActivity extends Activity {
         btnBlockDble.setTextColor(Color.parseColor(settings.blockNativeDble ? "#4ADE80" : "#F1F5F9"));
         btnOpenOverlay.setText("Open Quick-Tune Overlay");
         btnWebRemoteToggle.setText("Phone/Tablet Web UI: " + (settings.webUiEnabled ? "ON" : "OFF"));
-        btnRotatePin.setText("Rotate Web PIN");
+        boolean pinActive = settings.isWebPinActive();
+        btnRotatePin.setText(pinActive ? "Remove Web PIN" : "Enable Random Web PIN");
         boolean webLive = DynamicEngineService.isWebServerRunning();
         lastWebRunning = webLive;
         if (settings.webUiEnabled) {
             String ip = WebControlServer.getLocalLanIpv4();
             tvWebRemoteInfo.setText(String.format(Locale.US,
                     "URL: http://%s:%d\nPIN: %s   [%s]",
-                    ip, settings.webUiPort, settings.webUiPin,
+                    ip, settings.webUiPort,
+                    pinActive ? settings.webUiPin : "OFF (optional in Web Remote)",
                     webLive ? "LIVE" : "STARTING..."));
             tvWebRemoteInfo.setTextColor(Color.parseColor(webLive ? "#4ADE80" : "#38BDF8"));
         } else {
@@ -551,31 +561,43 @@ public final class MainActivity extends Activity {
                 ? String.format(Locale.US, "ANSI Scatter: %.4f nits (%s)\n",
                         s.intraSceneScatterNits, ConfigStore.irisModeLabel(settings.irisMode))
                 : "";
-        String flagsStr = (s.bypassActive ? " [BYPASS]" : "")
+        String flagsStr = (s.bypassActive ? " [STOCK A/B]" : "")
                 + (s.staticUiHold ? " [STATIC HOLD]" : "")
                 + (s.varianceAntiPumpFactor > 0.35 ? String.format(Locale.US, " [ANTI-PUMP %.0f%%]", s.varianceAntiPumpFactor * 100.0) : "")
                 + (s.fastCutActive ? " [CUT]" : "");
+        String dtmStr = !s.isHdr ? "SDR" : (s.hdrDyTone == 1 ? "ON" : (s.hdrDyTone == 0 ? "OFF" : "--"));
+        String laserLine = s.bypassActive
+                ? String.format(Locale.US, "Native DBLE (Base %d / %d — live FPGA unexposed)",
+                        s.ceilingLaser, s.ceilingLaser)
+                : String.format(Locale.US, "%d / %d  (L=%.3f)",
+                        s.appliedLaser, s.ceilingLaser, s.targetOpticalRatio);
+        String lutLine = s.bypassActive
+                ? String.format(Locale.US, "STOCK (Native DBLE=%s, DTM=%s)",
+                        formatDbleType(s.nativeDbleType), dtmStr)
+                : String.format(Locale.US, "%s  Gain=%.2fx  Toe=%s",
+                        s.lutCompActive ? "COMP" : "IDENTITY", s.linearGain,
+                        ConfigStore.lowEndLutLabel(s.lowEndLutLiftPct));
 
         tvTelemetry.setText(String.format(Locale.US,
                 "Signal:       %s (hdr=%d, pm=%d, dtmo=%d)\n"
                 + "Native DBLE:  %s (suppressed=%d)\n"
                 + "Scene APL:    %.2f%%  P90=%.1f%%  P99.5=%.1f%%\n"
                 + "Peak RGB:     P95=%.1f%%  P99.5=%.1f%%  Max=%d%s\n"
-                + "Laser:        %d / %d  (L=%.3f)\n"
+                + "Laser:        %s\n"
                 + "HW Current:   %s\n"
-                + "256-pt LUT:   %s  Gain=%.2fx  Toe=%s\n"
+                + "256-pt LUT:   %s\n"
                 + "LUT Samples:  [0]=%d [16]=%d [64]=%d [128]=%d\n"
                 + "RGB Trim:     R%+d%% G%+d%% B%+d%% (Blend %d%%)\n"
                 + "FFTB State:   %s (blanked=%s)\n"
                 + "%s"
                 + "Loop Time:    %.1f ms%s",
-                s.isHdr ? "HDR10" : "SDR", s.hdrType, s.pictureMode, s.hdrDyTone,
+                XgimiHardwareBridge.hdrTypeLabel(s.hdrType, s.isHdr), s.hdrType, s.pictureMode, s.hdrDyTone,
                 formatDbleType(s.nativeDbleType), s.dbleSuppressCount,
                 s.linearAplPct, s.p90Pct, s.p995Pct,
                 s.p95PeakRgbPct, s.p995PeakRgbPct, s.maxRgb, flagsStr,
-                s.appliedLaser, s.ceilingLaser, s.targetOpticalRatio,
+                laserLine,
                 hwStr,
-                s.lutCompActive ? "COMP" : "IDENTITY", s.linearGain, ConfigStore.lowEndLutLabel(s.lowEndLutLiftPct),
+                lutLine,
                 s.lutSamples[0], s.lutSamples[1], s.lutSamples[2], s.lutSamples[3],
                 s.rTrimPct, s.gTrimPct, s.bTrimPct, s.trimBlendPct,
                 s.fftbState, s.laserBlanked ? "YES" : "NO",

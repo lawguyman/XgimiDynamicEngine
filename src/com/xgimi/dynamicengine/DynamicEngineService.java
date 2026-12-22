@@ -64,6 +64,10 @@ public final class DynamicEngineService extends Service {
         public int hdrDyTone;
         public int nativeDbleType = -1;
         public int dbleSuppressCount = 0;
+        public int hwIrisLevel = -1;
+        public int dvTmaxSize = -1;
+        public int dvTmaxGain = -1;
+        public int dvPicMode = -1;
 
         public int ceilingLaser = 1000;
         public int appliedLaser = 1000;
@@ -86,6 +90,7 @@ public final class DynamicEngineService extends Service {
         public int[] baseLutCurve65 = DynamicLutSolver.sampleLutCurve65(null);
         public int[] baseLutLow16 = DynamicLutSolver.sampleLutLow16(null);
         public int lowEndLutLiftPct;
+        public int toeMode = ConfigStore.TOE_MODE_CONSTANT;
         public int trimBlendPct;
         public int rTrimPct;
         public int gTrimPct;
@@ -184,6 +189,8 @@ public final class DynamicEngineService extends Service {
     private boolean laserGateNeedsOpenRetry = false;
     private int dbleSuppressCount = 0;
     private long lastDbleSuppressAttemptMs = -1L;
+    private volatile long irisWriteGraceUntilMs = 0L;
+    private volatile int lastObservedHwIris = -1;
 
     public static boolean isBypassActive() {
         DynamicEngineService inst = sInstance;
@@ -212,6 +219,130 @@ public final class DynamicEngineService extends Service {
     public void setBypassDirect(boolean bypass) {
         bypassActive = bypass;
         CONFIG_REVISION++;
+        if (!workerRunning) {
+            final boolean stockOn = bypass;
+            new Thread(() -> {
+                XgimiHardwareBridge b = new XgimiHardwareBridge();
+                try {
+                    b.connect();
+                    if (b.isDisplayReady()) {
+                        b.setDynamicBlackType(stockOn
+                                ? XgimiHardwareBridge.DBLE_TYPE_ON
+                                : XgimiHardwareBridge.DBLE_TYPE_OFF);
+                    }
+                    if (b.isTvReady()) {
+                        b.setHdrDyToneEnabled(stockOn);
+                    }
+                    TelemetrySnapshot prev = TELEMETRY.get();
+                    TelemetrySnapshot next = new TelemetrySnapshot();
+                    if (prev != null) {
+                        next.isHdr = prev.isHdr;
+                        next.ceilingLaser = prev.ceilingLaser;
+                        next.appliedLaser = prev.appliedLaser;
+                    }
+                    next.serviceRunning = false;
+                    next.bypassActive = stockOn;
+                    next.fftbState = stockOn ? "STOCK" : "OFF";
+                    next.nativeDbleType = b.isDisplayReady() ? b.getDynamicBlackType() : -1;
+                    next.hdrDyTone = b.isTvReady() ? b.getHdrDyToneStatus() : -1;
+                    next.timestampMs = SystemClock.elapsedRealtime();
+                    TELEMETRY.set(next);
+                } finally {
+                    b.disconnect();
+                }
+            }, "DynEngineStockToggle").start();
+        }
+    }
+
+    private void applyHardwareDolbyTmaxAsync(final int screenSizeInches, final int screenGainPct) {
+        final int dvSize = ConfigStore.screenSizeToDolbySize(screenSizeInches);
+        final int dvGain = ConfigStore.screenGainToDolbyGain(screenGainPct);
+        Thread t = new Thread(() -> {
+            XgimiHardwareBridge cur = bridge;
+            if (cur != null && cur.isTvReady()) {
+                cur.setDolbyVisionTmax(dvGain, dvSize);
+                return;
+            }
+            XgimiHardwareBridge tmp = new XgimiHardwareBridge();
+            try {
+                tmp.connect();
+                if (tmp.isTvReady()) {
+                    tmp.setDolbyVisionTmax(dvGain, dvSize);
+                }
+            } finally {
+                tmp.disconnect();
+            }
+        }, "DynEngineDvTmax");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private boolean setDolbyVisionPicModeAsync(final int mode) {
+        if (mode < 0 || mode > 2) return false;
+        Thread t = new Thread(() -> {
+            XgimiHardwareBridge cur = bridge;
+            if (cur != null && cur.isTvReady()) {
+                cur.setDolbyVisionPicMode(mode);
+                return;
+            }
+            XgimiHardwareBridge tmp = new XgimiHardwareBridge();
+            try {
+                tmp.connect();
+                if (tmp.isTvReady()) {
+                    tmp.setDolbyVisionPicMode(mode);
+                }
+            } finally {
+                tmp.disconnect();
+            }
+        }, "DynEngineDvMode");
+        t.setDaemon(true);
+        t.start();
+        return true;
+    }
+
+    private void applyHardwareIrisAsync(final int irisMode) {
+        final int hwLevel = ConfigStore.irisModeToHardwareLevel(irisMode);
+        irisWriteGraceUntilMs = SystemClock.elapsedRealtime() + 3000L;
+        lastObservedHwIris = hwLevel;
+        Thread t = new Thread(() -> {
+            XgimiHardwareBridge cur = bridge;
+            if (cur != null && cur.isTvReady()) {
+                cur.setIrisLevel(hwLevel);
+                int actual = cur.getIrisLevel();
+                if (actual >= 0) lastObservedHwIris = actual;
+                return;
+            }
+            XgimiHardwareBridge tmp = new XgimiHardwareBridge();
+            try {
+                tmp.connect();
+                if (tmp.isTvReady()) {
+                    tmp.setIrisLevel(hwLevel);
+                    int actual = tmp.getIrisLevel();
+                    if (actual >= 0) lastObservedHwIris = actual;
+                    if (!workerRunning) {
+                        TelemetrySnapshot prev = TELEMETRY.get();
+                        TelemetrySnapshot next = new TelemetrySnapshot();
+                        if (prev != null) {
+                            next.isHdr = prev.isHdr;
+                            next.ceilingLaser = prev.ceilingLaser;
+                            next.appliedLaser = prev.appliedLaser;
+                            next.bypassActive = prev.bypassActive;
+                            next.fftbState = prev.fftbState;
+                            next.nativeDbleType = prev.nativeDbleType;
+                            next.hdrDyTone = prev.hdrDyTone;
+                        }
+                        next.serviceRunning = false;
+                        next.hwIrisLevel = actual;
+                        next.timestampMs = SystemClock.elapsedRealtime();
+                        TELEMETRY.set(next);
+                    }
+                }
+            } finally {
+                tmp.disconnect();
+            }
+        }, "DynEngineIrisSet");
+        t.setDaemon(true);
+        t.start();
     }
 
     public static void toggleHud(Context ctx) {
@@ -260,6 +391,17 @@ public final class DynamicEngineService extends Service {
         }
 
         @Override
+        public ProfilePresets getProfilePresets() {
+            return configStore.loadProfilePresets();
+        }
+
+        @Override
+        public void updateProfilePresets(ProfilePresets presets) {
+            configStore.saveProfilePresets(presets);
+            CONFIG_REVISION++;
+        }
+
+        @Override
         public ConfigStore.Settings getSettings() {
             ConfigStore.Settings cur = activeSettings;
             return cur != null ? cur : configStore.load();
@@ -267,10 +409,26 @@ public final class DynamicEngineService extends Service {
 
         @Override
         public void updateSettings(ConfigStore.Settings next) {
+            ConfigStore.Settings prev = activeSettings;
+            boolean irisChanged = (prev == null || prev.irisMode != next.irisMode);
+            boolean screenChanged = (prev == null
+                    || prev.screenSizeInches != next.screenSizeInches
+                    || prev.screenGainPct != next.screenGainPct);
             configStore.save(next);
             activeSettings = next;
             CONFIG_REVISION++;
+            if (irisChanged) {
+                applyHardwareIrisAsync(next.irisMode);
+            }
+            if (screenChanged) {
+                applyHardwareDolbyTmaxAsync(next.screenSizeInches, next.screenGainPct);
+            }
             mainHandler.post(() -> applyConfigState(next));
+        }
+
+        @Override
+        public boolean setDolbyVisionPicMode(int mode) {
+            return setDolbyVisionPicModeAsync(mode);
         }
 
         @Override
@@ -337,8 +495,16 @@ public final class DynamicEngineService extends Service {
         overlay = new OverlayController(this, configStore, new OverlayController.Callback() {
             @Override
             public void onConfigChanged() {
+                ConfigStore.Settings prev = activeSettings;
                 ConfigStore.Settings next = configStore.load();
                 CONFIG_REVISION++;
+                if (prev != null && prev.irisMode != next.irisMode) {
+                    applyHardwareIrisAsync(next.irisMode);
+                }
+                if (prev != null && (prev.screenSizeInches != next.screenSizeInches
+                        || prev.screenGainPct != next.screenGainPct)) {
+                    applyHardwareDolbyTmaxAsync(next.screenSizeInches, next.screenGainPct);
+                }
                 applyConfigState(next);
             }
 
@@ -398,7 +564,12 @@ public final class DynamicEngineService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = (intent != null) ? intent.getAction() : null;
-        activeSettings = configStore.load();
+        ConfigStore.Settings prevStart = activeSettings;
+        ConfigStore.Settings loadedStart = configStore.load();
+        activeSettings = loadedStart;
+        if (prevStart != null && prevStart.irisMode != loadedStart.irisMode) {
+            applyHardwareIrisAsync(loadedStart.irisMode);
+        }
 
         if (ACTION_TOGGLE_PANEL.equals(action)) {
             syncWebServerLocked(activeSettings);
@@ -552,6 +723,10 @@ public final class DynamicEngineService extends Service {
         int pictureMode;
         int hdrDyTone;
         int dbleType;
+        int hwIrisLevel = -1;
+        int dvTmaxSize = -1;
+        int dvTmaxGain = -1;
+        int dvPicMode = -1;
         int[] hwRgb;
 
         int laserDelta() {
@@ -604,6 +779,10 @@ public final class DynamicEngineService extends Service {
                     s.pictureMode = hw.getPictureMode();
                     s.hdrDyTone = hw.getHdrDyToneStatus();
                     s.dbleType = hw.getDynamicBlackType();
+                    s.hwIrisLevel = hw.getIrisLevel();
+                    s.dvTmaxSize = hw.getDolbyVisionTmaxSize();
+                    s.dvTmaxGain = hw.getDolbyVisionTmaxGain();
+                    s.dvPicMode = hw.getDolbyVisionPicMode();
                     s.hwRgb = hw.getCurHwCurrentRgb();
                     if (!closed) latest.set(s);
                 } catch (Throwable t) {
@@ -698,14 +877,63 @@ public final class DynamicEngineService extends Service {
         fftbEngine.reset();
 
         ConfigStore.Settings initCfg = activeSettings;
-        int nativeDbleType = checkAndSuppressNativeDble(
-                initCfg == null || initCfg.blockNativeDble,
-                SystemClock.elapsedRealtime());
+        boolean prevBypass = bypassActive;
+        int hdrDyTone = bridge.isTvReady() ? bridge.getHdrDyToneStatus() : -1;
+        int nativeDbleType;
+        if (prevBypass) {
+            if (bridge.isDisplayReady()) {
+                ensureLaserGateOpen();
+                bridge.setLaserLevel(baselineCeilingLaser);
+                bridge.setDynamicBlackType(XgimiHardwareBridge.DBLE_TYPE_ON);
+            }
+            if (bridge.isLutReady()) {
+                bridge.restoreIdentityLutOnly();
+            }
+            if (bridge.isTvReady()) {
+                bridge.setHdrDyToneEnabled(true);
+                hdrDyTone = bridge.getHdrDyToneStatus();
+            }
+            nativeDbleType = bridge.isDisplayReady() ? bridge.getDynamicBlackType() : -1;
+        } else {
+            nativeDbleType = checkAndSuppressNativeDble(
+                    initCfg == null || initCfg.blockNativeDble,
+                    SystemClock.elapsedRealtime());
+            if (bridge.isTvReady() && hdrDyTone > 0) {
+                bridge.setHdrDyToneEnabled(false);
+                hdrDyTone = bridge.getHdrDyToneStatus();
+            }
+        }
 
         int hdrType = bridge.isTvReady() ? bridge.getHdrType() : 0;
         int picMode = bridge.isTvReady() ? bridge.getPictureMode() : -1;
-        int hdrDyTone = bridge.isTvReady() ? bridge.getHdrDyToneStatus() : -1;
+        int hwIris = bridge.isTvReady() ? bridge.getIrisLevel() : -1;
+        int dvTmaxSize = bridge.isTvReady() ? bridge.getDolbyVisionTmaxSize() : -1;
+        int dvTmaxGain = bridge.isTvReady() ? bridge.getDolbyVisionTmaxGain() : -1;
+        int dvPicMode = bridge.isTvReady() ? bridge.getDolbyVisionPicMode() : -1;
+        if (bridge.isTvReady() && initCfg != null) {
+            int targetDvSize = ConfigStore.screenSizeToDolbySize(initCfg.screenSizeInches);
+            int targetDvGain = ConfigStore.screenGainToDolbyGain(initCfg.screenGainPct);
+            if (dvTmaxSize != targetDvSize || dvTmaxGain != targetDvGain) {
+                bridge.setDolbyVisionTmax(targetDvGain, targetDvSize);
+                dvTmaxSize = bridge.getDolbyVisionTmaxSize();
+                dvTmaxGain = bridge.getDolbyVisionTmaxGain();
+            }
+        }
         int[] cachedHwRgb = bridge.getCurHwCurrentRgb();
+        if (hwIris >= 0) {
+            lastObservedHwIris = hwIris;
+            int hwMode = ConfigStore.hardwareLevelToIrisMode(hwIris);
+            ConfigStore.Settings curStart = activeSettings;
+            if (hwMode >= 0 && curStart != null && curStart.irisMode != hwMode
+                    && SystemClock.elapsedRealtime() >= irisWriteGraceUntilMs) {
+                ConfigStore.Settings synced = curStart.copy();
+                synced.applyIrisPreset(hwMode);
+                ConfigStore.applyScreenBaselineBoth(synced, false);
+                configStore.save(synced);
+                activeSettings = synced;
+                CONFIG_REVISION++;
+            }
+        }
 
         final StatusPoller status = new StatusPoller(bridge);
         final OutputPump output = new OutputPump(this::writeFrame, this::interpolateFrame);
@@ -721,6 +949,7 @@ public final class DynamicEngineService extends Service {
         int externalOverrideStreak = 0;
         boolean activeRamp = false;
 
+        long lastSeenConfigRev = CONFIG_REVISION;
         long prevTickStartNs = 0L;
         while (isCurrentWorker()) {
             long tickStartNs = System.nanoTime();
@@ -729,6 +958,11 @@ public final class DynamicEngineService extends Service {
             long nowMs = SystemClock.elapsedRealtime();
             ConfigStore.Settings cfg = activeSettings;
             if (!cfg.enabled) break;
+            long curConfigRev = CONFIG_REVISION;
+            if (curConfigRev != lastSeenConfigRev) {
+                lastSeenConfigRev = curConfigRev;
+                jointEngine.releaseStaticHold();
+            }
 
             output.throwIfFailed();
 
@@ -745,11 +979,24 @@ public final class DynamicEngineService extends Service {
                 if (nowHdr != prevHdr) {
                     // Signal mode changed (SDR <-> HDR10): pure RAM-only identity LUT reset (never touch NVRAM gamma)
                     final boolean openGate = fftbEngine.isLaserBlanked() || laserGateNeedsOpenRetry;
+                    final boolean keepStock = bypassActive;
                     fftbEngine.reset();
                     output.runExclusive(() -> {
                         if (openGate) ensureLaserGateOpen();
                         jointEngine.reset();
-                        bridge.restoreIdentityLutOnly();
+                        if (keepStock) {
+                            if (bridge.isDisplayReady()) {
+                                bridge.setDynamicBlackType(XgimiHardwareBridge.DBLE_TYPE_ON);
+                            }
+                            if (bridge.isTvReady()) {
+                                bridge.setHdrDyToneEnabled(true);
+                            }
+                        } else {
+                            bridge.restoreIdentityLutOnly();
+                            if (bridge.isTvReady() && bridge.getHdrDyToneStatus() > 0) {
+                                bridge.setHdrDyToneEnabled(false);
+                            }
+                        }
                         lastAppliedLaser = -1;
                         hasAppliedLut = false;
                         lastAppliedTrimHash = -1;
@@ -759,9 +1006,11 @@ public final class DynamicEngineService extends Service {
                     if (bridge.isDisplayReady()) {
                         int[] hdrInfo = bridge.refreshDisplayBounds();
                         int switchedMode = bridge.getRawDlpLumensMode();
-                        baselineCeilingLaser = SignalState.ceilingAfterSwitch(
-                                hdrInfo, bridge.getMaxLaser(), switchedMode,
-                                trackedLumensMode, trackedSysLvl, lastEngineLaser, baselineCeilingLaser);
+                        if (!keepStock) {
+                            baselineCeilingLaser = SignalState.ceilingAfterSwitch(
+                                    hdrInfo, bridge.getMaxLaser(), switchedMode,
+                                    trackedLumensMode, trackedSysLvl, lastEngineLaser, baselineCeilingLaser);
+                        }
                         trackedLumensMode = switchedMode;
                         if (hdrInfo != null) trackedSysLvl = hdrInfo[2];
                         configStore.markHardwareSessionActive(
@@ -770,10 +1019,11 @@ public final class DynamicEngineService extends Service {
                     if (bridge.isTvReady()) {
                         baselineGammaLevel = bridge.getTvGammaLevel();
                         baselineGammaWasHdr = nowHdr;
+                        hdrDyTone = bridge.getHdrDyToneStatus();
                     }
                     externalOverrideStreak = 0;
                     prevHdr = nowHdr;
-                } else if (st.lumens != null) {
+                } else if (!bypassActive && st.lumens != null) {
                     // Track user brightness / Eco mode / Eye-Protection changes dynamically
                     if (fftbEngine.isOwningLaser()) {
                         externalOverrideStreak = 0;
@@ -806,7 +1056,25 @@ public final class DynamicEngineService extends Service {
                 hdrDyTone = st.hdrDyTone;
                 cachedHwRgb = st.hwRgb;
                 nativeDbleType = st.dbleType;
-                if (cfg.blockNativeDble && isNativeDbleActive(st.dbleType)) {
+                if (st.dvTmaxSize >= 0) dvTmaxSize = st.dvTmaxSize;
+                if (st.dvTmaxGain >= 0) dvTmaxGain = st.dvTmaxGain;
+                if (st.dvPicMode >= 0) dvPicMode = st.dvPicMode;
+                if (st.hwIrisLevel >= 0) {
+                    hwIris = st.hwIrisLevel;
+                    if (hwIris != lastObservedHwIris && nowMs >= irisWriteGraceUntilMs) {
+                        lastObservedHwIris = hwIris;
+                        int hwMode = ConfigStore.hardwareLevelToIrisMode(hwIris);
+                        if (hwMode >= 0 && hwMode != cfg.irisMode) {
+                            ConfigStore.Settings synced = cfg.copy();
+                            synced.applyIrisPreset(hwMode);
+                            ConfigStore.applyScreenBaselineBoth(synced, false);
+                            configStore.save(synced);
+                            activeSettings = synced;
+                            CONFIG_REVISION++;
+                        }
+                    }
+                }
+                if (!bypassActive && cfg.blockNativeDble && isNativeDbleActive(st.dbleType)) {
                     final int[] dble = { st.dbleType };
                     final long dbleNowMs = nowMs;
                     output.runExclusive(() -> dble[0] = checkAndSuppressNativeDble(true, dbleNowMs));
@@ -829,7 +1097,7 @@ public final class DynamicEngineService extends Service {
             if (vssCapture != null && vssCapture.isOpen()) {
                 int sens = cfg.fftbSensitivity;
                 int hudSkipPx = (overlay != null) ? overlay.getHudExcludePx() : 0;
-                int effPeakNits = Math.max(50, Math.round(cfg.measuredPeakNits * (baselineCeilingLaser / 1000.0f)));
+                int effPeakNits = Math.max(ConfigStore.PEAK_NITS_MIN, Math.round(cfg.measuredPeakNits * (baselineCeilingLaser / 1000.0f)));
                 captured = vssCapture.capture(
                         metrics,
                         true,
@@ -889,13 +1157,13 @@ public final class DynamicEngineService extends Service {
             JointLaserGammaEngine.StepResult jointRes = null;
             if (!bypassNow) {
                 if (captured) {
-                    jointRes = jointEngine.step(metrics, nowMs, prevHdr, baselineCeilingLaser, cfg);
+                    jointRes = jointEngine.step(metrics, nowMs, prevHdr, hdrType, baselineCeilingLaser, cfg);
                     if (jointRes.targetLaser > HW_MIN_LASER) {
                         lastResumeLaser = jointRes.targetLaser;
                     }
                 } else if (consecutiveCaptureFailures >= MAX_TRANSIENT_CAPTURE_FAILS) {
                     // Smoothly recover laser & LUT to 1.0 baseline when VSS is blocked (e.g. DRM/HDCP)
-                    jointRes = jointEngine.step(null, nowMs, prevHdr, baselineCeilingLaser, cfg);
+                    jointRes = jointEngine.step(null, nowMs, prevHdr, hdrType, baselineCeilingLaser, cfg);
                 }
             }
 
@@ -907,8 +1175,48 @@ public final class DynamicEngineService extends Service {
             double outGain = (jointRes != null) ? jointRes.lutResult.linearGain : 1.0;
             double outRatio = (jointRes != null) ? jointRes.appliedOpticalRatio : 1.0;
 
+            // Transition cleanly between App mode (DBLE+DTM OFF) and Stock mode (DBLE+DTM ON)
+            if (bypassNow && !prevBypass) {
+                fftbEngine.reset();
+                output.runExclusive(() -> {
+                    commitLutAndLaserOrdered(idLutRef, baselineCeilingLaser, true, cfg);
+                    ensureLaserGateOpen();
+                    if (bridge.isDisplayReady()) {
+                        bridge.setDynamicBlackType(XgimiHardwareBridge.DBLE_TYPE_ON);
+                    }
+                    if (bridge.isTvReady()) {
+                        bridge.setHdrDyToneEnabled(true);
+                    }
+                    lastAppliedLaser = -1;
+                    hasAppliedLut = false;
+                    lastAppliedTrimHash = -1;
+                    setInverseLut(null);
+                });
+                nativeDbleType = bridge.isDisplayReady() ? bridge.getDynamicBlackType() : -1;
+                hdrDyTone = bridge.isTvReady() ? bridge.getHdrDyToneStatus() : -1;
+                prevBypass = true;
+            } else if (!bypassNow && prevBypass) {
+                output.runExclusive(() -> {
+                    if (bridge.isDisplayReady()) {
+                        bridge.setDynamicBlackType(XgimiHardwareBridge.DBLE_TYPE_OFF);
+                    }
+                    if (bridge.isTvReady()) {
+                        bridge.setHdrDyToneEnabled(false);
+                    }
+                    jointEngine.reset();
+                    fftbEngine.reset();
+                    lastAppliedLaser = -1;
+                    hasAppliedLut = false;
+                    lastAppliedTrimHash = -1;
+                    setInverseLut(null);
+                });
+                nativeDbleType = bridge.isDisplayReady() ? bridge.getDynamicBlackType() : -1;
+                hdrDyTone = bridge.isTvReady() ? bridge.getHdrDyToneStatus() : -1;
+                prevBypass = false;
+            }
+
             if (bypassNow) {
-                output.submit(new OutputPump.Frame(idLutRef, baselineCeilingLaser, true, cfg, false));
+                // Leave laser and LUT untouched so native DBLE + Dynamic Tone Mapping run freely.
                 outLaser = baselineCeilingLaser;
                 outLut = idLutRef;
                 outGain = 1.0;
@@ -941,7 +1249,7 @@ public final class DynamicEngineService extends Service {
                     if (fStep.handoffToEngine) {
                         // Instant wake: snap JointEngine immediately to new frame so bright titles never clip
                         jointEngine.reset();
-                        jointRes = jointEngine.step(metrics, nowMs, prevHdr, baselineCeilingLaser, cfg);
+                        jointRes = jointEngine.step(metrics, nowMs, prevHdr, hdrType, baselineCeilingLaser, cfg);
                     }
                     final int wakeLaser = (fStep.handoffToEngine && jointRes != null)
                             ? jointRes.targetLaser : fStep.fadeBacklight;
@@ -1002,23 +1310,29 @@ public final class DynamicEngineService extends Service {
             snap.hdrDyTone = hdrDyTone;
             snap.nativeDbleType = nativeDbleType;
             snap.dbleSuppressCount = dbleSuppressCount;
+            snap.hwIrisLevel = hwIris;
+            snap.dvTmaxSize = dvTmaxSize;
+            snap.dvTmaxGain = dvTmaxGain;
+            snap.dvPicMode = dvPicMode;
             snap.ceilingLaser = baselineCeilingLaser;
             snap.appliedLaser = outLaser;
             snap.targetOpticalRatio = outRatio;
             snap.intraSceneScatterNits = (jointRes != null) ? jointRes.intraSceneScatterNits : 0.0;
             snap.hwCurrentRgb = cachedHwRgb;
-            snap.lutCompActive = !bypassNow && cfg.lutCompEnabled(prevHdr) && !fftbEngine.isLaserBlanked();
+            int activeProf = ConfigStore.profileForSignal(prevHdr, hdrType);
+            snap.lutCompActive = !bypassNow && cfg.lutCompEnabled(activeProf) && !fftbEngine.isLaserBlanked();
             snap.linearGain = outGain;
             snap.codeScale = (!bypassNow && !fftbTookOwnership && !fftbEngine.isLaserBlanked()
                     && jointRes != null) ? jointRes.lutResult.codeScale : 1.0;
             snap.sdrLutMode = cfg.sdrLutMode;
-            snap.highlightKneePct = cfg.highlightKneePct(prevHdr);
-            snap.kneeMode = cfg.kneeMode(prevHdr);
-            snap.manualKneeInputPct = cfg.manualKneeInputPct(prevHdr);
+            snap.highlightKneePct = cfg.highlightKneePct(activeProf);
+            snap.kneeMode = cfg.kneeMode(activeProf);
+            snap.manualKneeInputPct = cfg.manualKneeInputPct(activeProf);
             snap.effectiveKneeNorm = (!bypassNow && !fftbTookOwnership && !fftbEngine.isLaserBlanked()
-                    && jointRes != null) ? jointRes.lutResult.effectiveKnee : (cfg.highlightKneePct(prevHdr) / 100.0);
+                    && jointRes != null) ? jointRes.lutResult.effectiveKnee : (cfg.highlightKneePct(activeProf) / 100.0);
             snap.measuredPeakNits = cfg.measuredPeakNits;
-            snap.lowEndLutLiftPct = bypassNow ? 0 : cfg.lowEndLutLiftPct(prevHdr);
+            snap.lowEndLutLiftPct = bypassNow ? 0 : cfg.lowEndLutLiftPct(activeProf);
+            snap.toeMode = cfg.toeMode(activeProf);
             snap.trimBlendPct = bypassNow ? 0 : (int) Math.round(DynamicLutSolver.lowLaserTrimBlend(outLaser) * 100.0);
             snap.rTrimPct = cfg.lowLaserRedTrimPct;
             snap.gTrimPct = cfg.lowLaserGreenTrimPct;
@@ -1033,24 +1347,26 @@ public final class DynamicEngineService extends Service {
             snap.lutLow16 = DynamicLutSolver.sampleLutLow16(activeLutForSnap);
             char[] baseLut = activeLutForSnap;
             if (!bypassNow && !fftbTookOwnership && !fftbEngine.isLaserBlanked()
-                    && cfg.lutCompEnabled(prevHdr) && cfg.lowEndLutLiftPct(prevHdr) != 0) {
+                    && cfg.lutCompEnabled(activeProf) && cfg.lowEndLutLiftPct(activeProf) != 0) {
                 baseLut = DynamicLutSolver.solve(
                         outRatio,
                         true,
-                        cfg.maxLinearGain(prevHdr),
-                        cfg.highlightKneePct(prevHdr) / 100.0,
+                        cfg.maxLinearGain(activeProf),
+                        cfg.highlightKneePct(activeProf) / 100.0,
                         ConfigStore.SHADOW_OFF,
                         prevHdr,
                         0,
                         prevHdr ? ConfigStore.SDR_LUT_KNEE_COMP : cfg.sdrLutMode,
-                        cfg.kneeMode(prevHdr),
-                        cfg.manualKneeInputPct(prevHdr) / 100.0,
-                        cfg.measuredPeakNits
+                        cfg.kneeMode(activeProf),
+                        cfg.manualKneeInputPct(activeProf) / 100.0,
+                        cfg.measuredPeakNits,
+                        ConfigStore.TOE_MODE_CONSTANT,
+                        XgimiHardwareBridge.isDynamicHdrFormat(hdrType)
                 ).lut;
             }
             snap.baseLutCurve65 = DynamicLutSolver.sampleLutCurve65(baseLut);
             snap.baseLutLow16 = DynamicLutSolver.sampleLutLow16(baseLut);
-            snap.fftbState = bypassNow ? "BYPASS" : (cfg.fftbEnabled ? fftbEngine.stateLabel() : "OFF");
+            snap.fftbState = bypassNow ? "STOCK" : (cfg.fftbEnabled ? fftbEngine.stateLabel() : "OFF");
             snap.laserBlanked = !bypassNow && fftbEngine.isLaserBlanked();
             snap.maxRgb = captured ? metrics.maxRgb : 0;
             snap.linearAplPct = captured ? metrics.linearAplPct : 0.0;
