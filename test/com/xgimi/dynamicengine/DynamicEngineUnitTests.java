@@ -43,6 +43,8 @@ public final class DynamicEngineUnitTests {
         testEngineChromaFogAntiPumpJndStaticHold();
         testEngineSeparateSdrAndHdrProfiles();
         testEngineOpticalScatterGuardSubtitleCapAndRecovery();
+        testScreenCalibrationAndLookModes();
+        testVssElfNeededParser();
 
         testFftbFadeAndZeroDebounceWake();
         testFftbGradualFadeDurations();
@@ -59,6 +61,14 @@ public final class DynamicEngineUnitTests {
 
         testVssCaptureInterleavedAndSubtitleUnmask();
         testWebControlServerAuthAndApi();
+        testReleaseStaticHoldAndScreenApi();
+        testF70SensitivityAndPresetDefaults();
+        testDynamicToeAndIrisPresets();
+        testSdrDarkFloorAndHdrAntiClip();
+        testTitanNoirCalibratedOpticalModel();
+        testWebControlServerOptionalPin();
+        testDolbyVisionAndHdr10PlusSupport();
+        testFourProfileTabsAndIndependentSettings();
 
         System.out.printf(Locale.US, "\nSUMMARY: %d passed, %d failed\n", passed, failed);
         if (failed > 0) System.exit(1);
@@ -312,7 +322,9 @@ public final class DynamicEngineUnitTests {
         FrameMetrics dark = makeMetrics(0.8, 14.0, 20.0, 30.0, 0.92, false);
         JointLaserGammaEngine.StepResult rDark = eng.step(dark, 1000L, false, 1000, cfg);
         check("dark scene dims deeply (<250/1000)", rDark.targetLaser < 250 && rDark.targetLaser >= cfg.sdrDimmingFloor);
-        check("dark scene LUT compensates (>2.5x)", rDark.lutResult.linearGain > 2.5);
+        check("dark scene LUT compensates accurately (L*G ~= 1.0, 1.8 < G <= 3.1)",
+                rDark.lutResult.linearGain > 1.8 && rDark.lutResult.linearGain <= 3.1
+                        && Math.abs(rDark.appliedOpticalRatio * rDark.lutResult.linearGain - 1.0) < 0.02);
 
         JointLaserGammaEngine engBi = new JointLaserGammaEngine();
         FrameMetrics bimodal = makeMetrics(1.2, 8.0, 14.0, 86.0, 0.90, false);
@@ -449,7 +461,9 @@ public final class DynamicEngineUnitTests {
         FrameMetrics hdrDark = makeMetrics(0.9, 15.0, 22.0, 40.0, 0.88, false);
         JointLaserGammaEngine.StepResult res = eng.step(hdrDark, 1000L, true, 650, cfg);
         check("HDR10 dark scene respects custom ceiling 650 and dims deeply", res.targetLaser < 220 && res.targetLaser >= 25);
-        check("HDR10 dark scene drives compensating LUT gain > 2.5x", res.lutResult.linearGain > 2.5);
+        check("HDR10 dark scene drives accurate compensating LUT (L*G ~= 1.0, G > 1.5x)",
+                res.lutResult.linearGain > 1.5
+                        && Math.abs(res.appliedOpticalRatio * res.lutResult.linearGain - 1.0) < 0.02);
     }
 
     private static void testEngineChromaFogAntiPumpJndStaticHold() {
@@ -500,12 +514,12 @@ public final class DynamicEngineUnitTests {
         // 4. Weber JND steady-shot rate limiter caps single-tick bright jump without a cut
         JointLaserGammaEngine jndEng = new JointLaserGammaEngine();
         FrameMetrics steadyDark = makeMetrics(1.0, 12.0, 18.0, 25.0, 0.90, false);
-        int j0 = jndEng.step(steadyDark, 1000L, false, 1000, cfg).targetLaser;
+        JointLaserGammaEngine.StepResult rJ0 = jndEng.step(steadyDark, 1000L, false, 1000, cfg);
         FrameMetrics noCutJump = makeMetrics(35.0, 80.0, 90.0, 98.0, 0.05, false);
-        int j1 = jndEng.step(noCutJump, 1066L, false, 1000, cfg).targetLaser;
-        // Upward cap 0.45/s * 0.066s = +3% log gain max in 1 steady tick without cut
+        JointLaserGammaEngine.StepResult rJ1 = jndEng.step(noCutJump, 1066L, false, 1000, cfg);
+        // Upward cap 0.45/s * 0.066s = +3% log optical gain max in 1 steady tick without cut
         check("Weber JND steady slew limits 1-tick jump (< +8% optical) without cut",
-                j1 <= (int) Math.ceil(j0 * 1.12) + 4);
+                rJ1.appliedOpticalRatio <= rJ0.appliedOpticalRatio * 1.08);
 
         // 5. Static UI hold after >2000ms of sceneDiffPct <= 0.02 freezes dimming while live LUT slider works
         JointLaserGammaEngine holdEng = new JointLaserGammaEngine();
@@ -818,8 +832,8 @@ public final class DynamicEngineUnitTests {
         subBlack.maxRgb = 220;
         JointLaserGammaEngine eSub = new JointLaserGammaEngine();
         JointLaserGammaEngine.StepResult rSub = eSub.step(subBlack, 1000L, false, 1000, cfgOff);
-        check("Subtitle-only black caps LUT linearGain <= 3.0x",
-                rSub.lutResult.linearGain <= 3.001);
+        check("Subtitle-only black caps LUT linearGain <= 1.85x",
+                rSub.lutResult.linearGain <= 1.86);
 
         // DRM/HDCP capture loss smoothly recovers smoothedL upward toward 1.0
         JointLaserGammaEngine.StepResult rRec1 = eSub.step(null, 1100L, false, 1000, cfgOff);
@@ -966,7 +980,7 @@ public final class DynamicEngineUnitTests {
         sub.maxRgb = 235;
         long t = 1000L;
         double prev = eng.step(none, t, false, 1000, cfg).lutResult.linearGain;
-        check("Near-black scene starts at full 6x gain", prev > 5.9);
+        check("Near-black scene starts at calibrated ~2.85x gain", prev > 2.75 && prev < 3.05);
         boolean smooth = true;
         double afterSub = 0.0;
         for (int i = 0; i < 100; i++) {
@@ -977,7 +991,7 @@ public final class DynamicEngineUnitTests {
             prev = g;
         }
         check("Subtitle gain cap eases in and out (< 8% per frame)", smooth);
-        check("Subtitle gain cap still reaches 3x and fully releases", afterSub < 3.01 && prev > 5.9);
+        check("Subtitle gain cap still reaches 1.85x and fully releases", afterSub < 1.86 && prev > 2.75);
     }
 
     private static void testSignalState() {
@@ -1223,6 +1237,7 @@ public final class DynamicEngineUnitTests {
     private static void testWebControlServerAuthAndApi() {
         try {
             ConfigStore.Settings s0 = new ConfigStore.Settings();
+            s0.webUiPinEnabled = true;
             s0.webUiPin = "482915";
             ConfigStore.Settings sCopy = s0.copy();
             check("Settings blockNativeDble default true & copy() preserves",
@@ -1250,6 +1265,7 @@ public final class DynamicEngineUnitTests {
             snap.lutCurve65[64] = 4095;
             final AtomicBoolean bypassRef = new AtomicBoolean(false);
             final AtomicReference<PresetBook> bookRef = new AtomicReference<>(PresetBook.starter(s0));
+            final AtomicReference<ProfilePresets> profRef = new AtomicReference<>(ProfilePresets.defaults(s0));
 
             WebControlServer server = new WebControlServer(0, new WebControlServer.Backend() {
                 @Override
@@ -1287,30 +1303,61 @@ public final class DynamicEngineUnitTests {
                 public void updatePresets(PresetBook book) {
                     bookRef.set(book);
                 }
+
+                @Override
+                public ProfilePresets getProfilePresets() {
+                    return profRef.get().copy();
+                }
+
+                @Override
+                public void updateProfilePresets(ProfilePresets presets) {
+                    profRef.set(presets.copy());
+                }
             });
             server.start();
             try {
                 String baseUrl = "http://127.0.0.1:" + server.getPort();
 
                 HttpResp html = httpCall(baseUrl, "GET", "/", null, null);
-                check("Web UI GET / returns 200 HTML with 3 tabs (HDR10/SDR/Global), security headers & controls",
+                check("Web UI GET / returns 200 HTML with v1.7.0 screen baseline, 3-slot presets, Glossary & Advanced drawer",
                         html.code == 200
-                                && html.body.contains("XGIMI Dynamic Engine")
+                                && html.body.contains("XGIMI Titan Noir Dynamic Engine")
+                                && html.body.contains("Enter your Web Remote PIN")
+                                && html.body.contains("v1.7.0")
+                                && html.body.contains("screenSizeSlider")
+                                && html.body.contains("screenGainSlider")
+                                && html.body.contains("3,481 lm")
+                                && html.body.contains("3,008 lm")
+                                && html.body.contains("2,900 lm")
+                                && html.body.contains("2,620 lm")
+                                && html.body.contains("1,830 lm")
+                                && html.body.contains("811 lm")
+                                && html.body.contains("data-pset=\"LookMode\"")
+                                && html.body.contains("slotBtn0")
+                                && html.body.contains("slotBtn1")
+                                && html.body.contains("slotBtn2")
+                                && html.body.contains("advDiagDrawer")
                                 && html.body.contains("eotfCanvas")
                                 && html.body.contains("tabHdr")
                                 && html.body.contains("tabSdr")
                                 && html.body.contains("tabGlobal")
+                                && html.body.contains("tabGlossary")
+                                && html.body.contains("glossaryPane")
+                                && html.body.contains("glossarySearch")
+                                && html.body.contains("scopesDrawer")
+                                && html.body.contains("A/B: APP")
+                                && html.body.contains("STOCK")
+                                && html.body.contains("DBLE")
+                                && html.body.contains("DTM")
+                                && html.body.contains("Dynamic Tone Mapping")
                                 && html.body.contains("profilePane")
                                 && html.body.contains("globalPane")
                                 && html.body.contains("brightenSpeed")
                                 && html.body.contains("dimSpeed")
-                                && html.body.contains("presetRow")
                                 && html.body.contains("opticalScatterGuardEnabled")
                                 && html.body.contains("fftbFadeMode")
                                 && html.body.contains("blockNativeDble")
                                 && !html.body.contains("ShadowExpansion")
-                                && !html.body.contains("profTag6")
-                                && html.body.contains("i<=5")
                                 && html.body.contains("eotfModeBar")
                                 && html.body.contains("sm_hist")
                                 && html.body.contains("sm_wave")
@@ -1331,10 +1378,10 @@ public final class DynamicEngineUnitTests {
                 check("Web UI unauth /api/status returns 401", unauth.code == 401);
 
                 HttpResp authPre = httpCall(baseUrl, "GET", "/api/auth", null, null);
-                check("Web UI /api/auth unauthenticated=false v1.6.0",
+                check("Web UI /api/auth unauthenticated=false v1.7.0",
                         authPre.code == 200
                                 && authPre.body.contains("\"authenticated\":false")
-                                && authPre.body.contains("\"version\":\"1.6.0\""));
+                                && authPre.body.contains("\"version\":\"1.7.0\""));
 
                 HttpResp loginOk = httpCall(baseUrl, "POST", "/api/login", "{\"pin\":\"482915\"}", null);
                 check("Web UI valid PIN login returns 200 + HttpOnly SameSite cookie",
@@ -1352,7 +1399,9 @@ public final class DynamicEngineUnitTests {
                                 && statusOk.body.contains("\"blockNativeDble\":true")
                                 && statusOk.body.contains("\"brightenSpeed\":1,\"dimSpeed\":1")
                                 && statusOk.body.contains("\"opticalScatterGuardEnabled\":false")
-                                && statusOk.body.contains("\"irisMode\":4")
+                                && statusOk.body.contains("\"irisMode\":2")
+                                && statusOk.body.contains("\"screenSizeInches\":120")
+                                && statusOk.body.contains("\"screenGainPct\":100")
                                 && statusOk.body.contains("\"sdrDimmingFloor\":25")
                                 && statusOk.body.contains("\"hdrDimmingFloor\":25")
                                 && statusOk.body.contains("\"sdrKneeMode\":0")
@@ -1433,8 +1482,18 @@ public final class DynamicEngineUnitTests {
                 check("Web UI presets and backup need a login",
                         httpCall(baseUrl, "GET", "/api/presets", null, null).code == 401
                                 && httpCall(baseUrl, "POST", "/api/presets", "{}", null).code == 401
+                                && httpCall(baseUrl, "GET", "/api/profile-presets", null, null).code == 401
+                                && httpCall(baseUrl, "POST", "/api/profile-presets", "{}", null).code == 401
                                 && httpCall(baseUrl, "GET", "/api/backup", null, null).code == 401
                                 && httpCall(baseUrl, "POST", "/api/backup", "{}", null).code == 401);
+                HttpResp ppInit = httpCall(baseUrl, "GET", "/api/profile-presets", null, cookiePair);
+                check("Web UI /api/profile-presets returns 3 HDR & 3 SDR default slots",
+                        ppInit.code == 200
+                                && ppInit.body.contains("\"hdr\":[")
+                                && ppInit.body.contains("\"sdr\":[")
+                                && ppInit.body.contains("Dark Room")
+                                && ppInit.body.contains("Reference")
+                                && ppInit.body.contains("Bright Room"));
                 HttpResp saved = httpCall(baseUrl, "POST", "/api/presets",
                         "{\"action\":\"save\",\"name\":\"Movie \\\"Night\\\"\"}", cookiePair);
                 HttpResp backup = httpCall(baseUrl, "GET", "/api/backup", null, cookiePair);
@@ -1460,6 +1519,16 @@ public final class DynamicEngineUnitTests {
                                 && storeRef.get().brightenSpeed == ConfigStore.TRANSITION_LOW
                                 && "482915".equals(storeRef.get().webUiPin)
                                 && bookRef.get().contains("Daytime") && bookRef.get().contains("Movie \"Night\""));
+                HttpResp ppSave = httpCall(baseUrl, "POST", "/api/profile-presets",
+                        "{\"profile\":\"hdr\",\"slot\":0,\"action\":\"save\",\"name\":\"OLED Night\"}", cookiePair);
+                HttpResp ppApply = httpCall(baseUrl, "POST", "/api/profile-presets",
+                        "{\"profile\":\"sdr\",\"slot\":2,\"action\":\"apply\"}", cookiePair);
+                check("Web UI /api/profile-presets saves custom HDR slot name & applies SDR slot with iris independently",
+                        ppSave.code == 200 && ppSave.body.contains("OLED Night")
+                                && ppApply.code == 200
+                                && storeRef.get().sdrLookMode == ConfigStore.LOOK_BRIGHT
+                                && storeRef.get().irisMode == ConfigStore.IRIS_F20
+                                && profRef.get().hdr[0].name.equals("OLED Night"));
 
                 // PIN rotation invalidates active sessions immediately
                 storeRef.get().webUiPin = "990011";
@@ -1491,6 +1560,831 @@ public final class DynamicEngineUnitTests {
             failed++;
             System.out.println("FAIL: WebControlServer exception: " + e);
             e.printStackTrace(System.out);
+        }
+    }
+
+    private static void putU16(byte[] b, int o, int v) {
+        b[o] = (byte) (v & 0xFF);
+        b[o + 1] = (byte) ((v >> 8) & 0xFF);
+    }
+
+    private static void putU32(byte[] b, int o, int v) {
+        b[o] = (byte) (v & 0xFF);
+        b[o + 1] = (byte) ((v >> 8) & 0xFF);
+        b[o + 2] = (byte) ((v >> 16) & 0xFF);
+        b[o + 3] = (byte) ((v >> 24) & 0xFF);
+    }
+
+    private static void putU64(byte[] b, int o, long v) {
+        putU32(b, o, (int) (v & 0xFFFFFFFFL));
+        putU32(b, o + 4, (int) ((v >>> 32) & 0xFFFFFFFFL));
+    }
+
+    private static void testScreenCalibrationAndLookModes() {
+        check("Measured Titan Noir iris lumens match reference chart",
+                ConfigStore.irisMeasuredLumens(ConfigStore.IRIS_F20) == 3481
+                        && ConfigStore.irisMeasuredLumens(ConfigStore.IRIS_F30) == 3008
+                        && ConfigStore.irisMeasuredLumens(ConfigStore.IRIS_DYNAMIC) == 2900
+                        && ConfigStore.irisMeasuredLumens(ConfigStore.IRIS_F40) == 2620
+                        && ConfigStore.irisMeasuredLumens(ConfigStore.IRIS_F55) == 1830
+                        && ConfigStore.irisMeasuredLumens(ConfigStore.IRIS_F70) == 811);
+
+        ConfigStore.Settings s100 = new ConfigStore.Settings();
+        s100.screenSizeInches = 100; s100.screenGainPct = 100; s100.irisMode = ConfigStore.IRIS_F40;
+        ConfigStore.applyScreenBaselineBoth(s100, true);
+
+        ConfigStore.Settings s150 = new ConfigStore.Settings();
+        s150.screenSizeInches = 150; s150.screenGainPct = 100; s150.irisMode = ConfigStore.IRIS_F40;
+        ConfigStore.applyScreenBaselineBoth(s150, true);
+
+        ConfigStore.Settings s200 = new ConfigStore.Settings();
+        s200.screenSizeInches = 200; s200.screenGainPct = 100; s200.irisMode = ConfigStore.IRIS_F40;
+        ConfigStore.applyScreenBaselineBoth(s200, true);
+
+        check("Larger screen lowers peak nits and raises dimming floor monotonically",
+                ConfigStore.computeScreenPeakNits(100, 100, ConfigStore.IRIS_F40)
+                        > ConfigStore.computeScreenPeakNits(150, 100, ConfigStore.IRIS_F40)
+                        && ConfigStore.computeScreenPeakNits(150, 100, ConfigStore.IRIS_F40)
+                        > ConfigStore.computeScreenPeakNits(200, 100, ConfigStore.IRIS_F40)
+                        && s100.hdrDimmingFloor < s150.hdrDimmingFloor
+                        && s150.hdrDimmingFloor < s200.hdrDimmingFloor);
+
+        ConfigStore.Settings d = s150.copy(); d.hdrLookMode = ConfigStore.LOOK_DARK; ConfigStore.applyScreenLookBaseline(d, true, true);
+        ConfigStore.Settings st = s150.copy(); st.hdrLookMode = ConfigStore.LOOK_STANDARD; ConfigStore.applyScreenLookBaseline(st, true, true);
+        ConfigStore.Settings br = s150.copy(); br.hdrLookMode = ConfigStore.LOOK_BRIGHT; ConfigStore.applyScreenLookBaseline(br, true, true);
+        check("Look modes Dark < Standard < Bright increase floor & knee monotonically",
+                d.hdrDimmingFloor < st.hdrDimmingFloor && st.hdrDimmingFloor < br.hdrDimmingFloor
+                        && d.hdrHighlightKneePct <= st.hdrHighlightKneePct
+                        && st.hdrHighlightKneePct <= br.hdrHighlightKneePct);
+
+        ConfigStore.Settings dyn = s100.copy();
+        dyn.irisMode = ConfigStore.IRIS_DYNAMIC; dyn.hdrLookMode = ConfigStore.LOOK_DARK;
+        ConfigStore.applyScreenLookBaseline(dyn, true, true);
+        check("Dynamic Iris coordinates safer floor (>=45) and max gain (<=4.5x)",
+                dyn.hdrDimmingFloor >= 45 && dyn.hdrMaxLinearGain <= 4.501f);
+
+        ProfilePresets pp = ProfilePresets.defaults(s150);
+        check("ProfilePresets round-trips flat JSON cleanly with 3 HDR + 3 SDR slots",
+                pp.saveSlot(true, 1, "Cinema HDR", s150) == null
+                        && ProfilePresets.parse(pp.toJson(), s150).hdr[1].name.equals("Cinema HDR")
+                        && ProfilePresets.parse(pp.toJson(), s150).sdr.length == 3);
+    }
+
+    private static void testReleaseStaticHoldAndScreenApi() {
+        // 1. releaseStaticHold() unfreezes a held dark frame and immediately responds to screen size/gain change
+        ConfigStore.Settings cfg = defaultCfg();
+        cfg.screenSizeInches = 120;
+        cfg.screenGainPct = 130;
+        cfg.irisMode = ConfigStore.IRIS_F40;
+        cfg.hdrLookMode = ConfigStore.LOOK_STANDARD;
+        ConfigStore.applyScreenBaselineBoth(cfg, true);
+
+        JointLaserGammaEngine eng = new JointLaserGammaEngine();
+        FrameMetrics dark = makeMetrics(0.18, 8.2, 9.4, 14.5, 0.25, false);
+        dark.sceneDiffPct = 0.0;
+        dark.maxRgb = 180;
+        JointLaserGammaEngine.StepResult r = null;
+        long t = 1000L;
+        for (int i = 0; i < 150; i++, t += 40L) {
+            r = eng.step(dark, t, true, 1000, cfg);
+        }
+        int heldLaser = r.targetLaser;
+        check("Still dark HDR frame enters staticUiHold", r.staticUiHold);
+
+        ConfigStore.Settings bigScreen = cfg.copy();
+        bigScreen.screenSizeInches = 200;
+        bigScreen.screenGainPct = 60;
+        ConfigStore.applyScreenBaselineBoth(bigScreen, true);
+        JointLaserGammaEngine.StepResult stillFrozen = eng.step(dark, t, true, 1000, bigScreen);
+        t += 40L;
+        int minAllowedFrozen = Math.max(heldLaser, bigScreen.hdrDimmingFloor);
+        check("Without releaseStaticHold(), laser stays frozen on still frame",
+                stillFrozen.staticUiHold && stillFrozen.targetLaser == minAllowedFrozen);
+
+        eng.releaseStaticHold();
+        JointLaserGammaEngine.StepResult unfrozen = eng.step(dark, t, true, 1000, bigScreen);
+        for (int i = 0; i < 10; i++) {
+            t += 40L;
+            unfrozen = eng.step(dark, t, true, 1000, bigScreen);
+        }
+        check("After releaseStaticHold(), staticUiHold clears and laser moves toward new screen baseline",
+                !unfrozen.staticUiHold && unfrozen.targetLaser > heldLaser);
+
+        // 2. WebControlServer POST /api/config updates screenSizeInches, screenGainPct, floors, and peak nits
+        //    plus HTML DOM/JS integrity checks (every $('id') exists, no falsy-zero iris/look bugs)
+        try {
+            ConfigStore.Settings initial = new ConfigStore.Settings();
+            initial.webUiPinEnabled = true;
+            initial.webUiPin = "135790";
+            initial.screenSizeInches = 100;
+            initial.screenGainPct = 100;
+            initial.irisMode = ConfigStore.IRIS_F40;
+            ConfigStore.applyScreenBaselineBoth(initial, true);
+            AtomicReference<ConfigStore.Settings> storeRef = new AtomicReference<>(initial);
+            AtomicBoolean bypassRef = new AtomicBoolean(false);
+            AtomicReference<PresetBook> bookRef = new AtomicReference<>(PresetBook.starter(initial));
+            AtomicReference<ProfilePresets> ppRef = new AtomicReference<>(ProfilePresets.defaults(initial));
+            WebControlServer server = new WebControlServer(0, new WebControlServer.Backend() {
+                @Override public ConfigStore.Settings getSettings() { return storeRef.get(); }
+                @Override public void updateSettings(ConfigStore.Settings next) { storeRef.set(next); }
+                @Override public DynamicEngineService.TelemetrySnapshot getTelemetry() { return new DynamicEngineService.TelemetrySnapshot(); }
+                @Override public boolean isBypassActive() { return bypassRef.get(); }
+                @Override public void setBypassActive(boolean bypass) { bypassRef.set(bypass); }
+                @Override public PresetBook getPresets() { return bookRef.get(); }
+                @Override public void updatePresets(PresetBook book) { bookRef.set(book); }
+                @Override public ProfilePresets getProfilePresets() { return ppRef.get(); }
+                @Override public void updateProfilePresets(ProfilePresets presets) { ppRef.set(presets); }
+            });
+            server.start();
+            try {
+                String baseUrl = "http://127.0.0.1:" + server.getPort();
+                HttpResp htmlResp = httpCall(baseUrl, "GET", "/", null, null);
+                String html = htmlResp.body;
+                int sStart = html.indexOf("<script>");
+                int sEnd = html.indexOf("</script>", sStart);
+                check("Served HTML contains script block", htmlResp.code == 200 && sStart > 0 && sEnd > sStart);
+                String script = html.substring(sStart, sEnd);
+                boolean balancedQuotes = true;
+                for (String ln : script.split("\n")) {
+                    boolean inSq = false, inDq = false, esc = false;
+                    for (int ci = 0; ci < ln.length(); ci++) {
+                        char c = ln.charAt(ci);
+                        if (esc) { esc = false; continue; }
+                        if (c == '\\' && (inSq || inDq)) { esc = true; continue; }
+                        if (c == '\'' && !inDq) inSq = !inSq;
+                        else if (c == '"' && !inSq) inDq = !inDq;
+                    }
+                    if (inSq || inDq) { balancedQuotes = false; break; }
+                }
+                check("Served JS script has no literal-newline/unterminated string literals",
+                        !script.contains("factory defaults?\n") && balancedQuotes);
+                java.util.Set<String> domIds = new java.util.HashSet<>();
+                java.util.regex.Matcher idM = java.util.regex.Pattern.compile("\\bid=\"([^\"]+)\"").matcher(html);
+                while (idM.find()) domIds.add(idM.group(1));
+                java.util.regex.Matcher refM = java.util.regex.Pattern.compile("\\$\\('([^']+)'\\)").matcher(script);
+                java.util.List<String> missingIds = new java.util.ArrayList<>();
+                while (refM.find()) {
+                    String rid = refM.group(1);
+                    if (!domIds.contains(rid) && !missingIds.contains(rid)) missingIds.add(rid);
+                }
+                check("Every $('id') in served HTML script exists in DOM", missingIds.isEmpty());
+                check("No falsy-zero irisMode or lookMode fallbacks in Web UI script",
+                        !script.contains("Number(im)||2")
+                                && !script.contains("hdrLookMode||1")
+                                && !script.contains("sdrLookMode||1")
+                                && !script.contains("sl.lookMode||1"));
+
+                HttpResp login = httpCall(baseUrl, "POST", "/api/login", "{\"pin\":\"135790\"}", null);
+                String cookie = login.setCookie.split(";")[0].trim();
+                int peak100 = storeRef.get().measuredPeakNits;
+                int hdrFloor100 = storeRef.get().hdrDimmingFloor;
+                int sdrFloor100 = storeRef.get().sdrDimmingFloor;
+
+                HttpResp p150 = httpCall(baseUrl, "POST", "/api/config", "{\"screenSizeInches\":150}", cookie);
+                int peak150 = storeRef.get().measuredPeakNits;
+                int hdrFloor150 = storeRef.get().hdrDimmingFloor;
+                int sdrFloor150 = storeRef.get().sdrDimmingFloor;
+
+                HttpResp p200 = httpCall(baseUrl, "POST", "/api/config", "{\"screenSizeInches\":200}", cookie);
+                int peak200 = storeRef.get().measuredPeakNits;
+                int hdrFloor200 = storeRef.get().hdrDimmingFloor;
+                int sdrFloor200 = storeRef.get().sdrDimmingFloor;
+
+                check("POST /api/config screenSizeInches 100->150->200 updates peak nits and floors",
+                        p150.code == 200 && p200.code == 200
+                                && peak100 > peak150 && peak150 > peak200
+                                && hdrFloor100 < hdrFloor150 && hdrFloor150 < hdrFloor200
+                                && sdrFloor100 < sdrFloor150 && sdrFloor150 < sdrFloor200
+                                && p200.body.contains("\"screenSizeInches\":200"));
+
+                HttpResp g60 = httpCall(baseUrl, "POST", "/api/config", "{\"screenGainPct\":60}", cookie);
+                int peak60 = storeRef.get().measuredPeakNits;
+                int hdrFloor60 = storeRef.get().hdrDimmingFloor;
+                HttpResp g130 = httpCall(baseUrl, "POST", "/api/config", "{\"screenGainPct\":130}", cookie);
+                int peak130 = storeRef.get().measuredPeakNits;
+                int hdrFloor130 = storeRef.get().hdrDimmingFloor;
+                check("POST /api/config screenGainPct 60->130 updates peak nits and floor",
+                        g60.code == 200 && g130.code == 200
+                                && peak60 < peak130
+                                && hdrFloor60 > hdrFloor130
+                                && g130.body.contains("\"screenGainPct\":130"));
+
+                int masterIdx = html.indexOf("id=\"btnMaster\"");
+                int hudIdx = html.indexOf("id=\"btnHud\"");
+                int hudLastIdx = html.lastIndexOf("id=\"btnHud\"");
+                int resetIdx = html.indexOf("id=\"btnResetDefaults\"");
+                int pinIdx = html.indexOf("id=\"btnPinToggle\"");
+                int setupIdx = html.indexOf("id=\"setupCard\"");
+                int globalIdx = html.indexOf("id=\"globalPane\"");
+                int screenIdx = html.indexOf("id=\"screenSizeSlider\"");
+                int profilesCardIdx = html.indexOf("id=\"profilesCard\"");
+                int profilePaneIdx = html.indexOf("id=\"profilePane\"");
+                int fftbCardIdx = html.indexOf("id=\"fftbCard\"");
+                int fftbIdx = html.indexOf("id=\"btnFftb\"");
+                int advIdx = html.indexOf("id=\"advDiagDrawer\"");
+                check("Web UI order: Intro(Master+HUD+Reset) -> PIN -> Setup&Tools(General) -> PictureProfiles -> FFTB -> Advanced",
+                        masterIdx > 0 && hudIdx > masterIdx && hudIdx == hudLastIdx
+                                && resetIdx > masterIdx && pinIdx > resetIdx
+                                && setupIdx > pinIdx && globalIdx > setupIdx
+                                && screenIdx > globalIdx && screenIdx < profilesCardIdx
+                                && profilesCardIdx > globalIdx && profilePaneIdx > profilesCardIdx
+                                && fftbCardIdx > profilePaneIdx && fftbIdx > fftbCardIdx
+                                && advIdx > fftbIdx);
+
+                HttpResp resetUnauth = httpCall(baseUrl, "POST", "/api/reset", "", null);
+                check("Unauthenticated POST /api/reset returns 401", resetUnauth.code == 401);
+
+                ConfigStore.Settings dirty = storeRef.get().copy();
+                dirty.enabled = true;
+                dirty.screenSizeInches = 180;
+                dirty.screenGainPct = 130;
+                dirty.applyIrisPreset(ConfigStore.IRIS_F70);
+                dirty.sdrLookMode = ConfigStore.LOOK_DARK;
+                dirty.sdrLowEndLutLiftPct = 14;
+                dirty.hudEnabled = false;
+                dirty.fftbEnabled = false;
+                storeRef.set(dirty);
+                bypassRef.set(true);
+
+                HttpResp resetResp = httpCall(baseUrl, "POST", "/api/reset", "", cookie);
+                ConfigStore.Settings after = storeRef.get();
+                check("Authenticated POST /api/reset restores defaults and preserves PIN & enabled",
+                        resetResp.code == 200
+                                && after.screenSizeInches == 120
+                                && after.screenGainPct == 100
+                                && after.irisMode == ConfigStore.IRIS_F40
+                                && after.sdrLookMode == ConfigStore.LOOK_STANDARD
+                                && after.sdrLowEndLutLiftPct == 0
+                                && after.hudEnabled
+                                && after.fftbEnabled
+                                && !bypassRef.get()
+                                && "135790".equals(after.webUiPin)
+                                && after.enabled);
+            } finally {
+                server.stop();
+            }
+        } catch (Exception e) {
+            failed++;
+            System.out.println("FAIL: testReleaseStaticHoldAndScreenApi exception: " + e);
+            e.printStackTrace(System.out);
+        }
+    }
+
+    private static void testF70SensitivityAndPresetDefaults() {
+        // 1. f/7.0 (811 lm) Screen Size 100" -> 150" -> 200" and Gain 0.60 -> 1.00 -> 1.30
+        //    must vary monotonically with ZERO dead-clamping at low nits.
+        FrameMetrics darkHdr = makeMetrics(0.15, 4.3, 5.9, 22.4, 0.25, false);
+        darkHdr.p95PeakRgbPct = 11.4;
+        darkHdr.p995PeakRgbPct = 44.7;
+
+        int[] sizes = { 100, 150, 200 };
+        int[] szPeak = new int[3], szFloor = new int[3], szLaser = new int[3];
+        float[] szGain = new float[3];
+        for (int i = 0; i < 3; i++) {
+            ConfigStore.Settings s = new ConfigStore.Settings();
+            s.irisMode = ConfigStore.IRIS_F70;
+            s.screenSizeInches = sizes[i];
+            s.screenGainPct = 100;
+            s.hdrLookMode = ConfigStore.LOOK_DARK;
+            ConfigStore.applyScreenBaselineBoth(s, true);
+            szPeak[i] = s.measuredPeakNits;
+            szFloor[i] = s.hdrDimmingFloor;
+            szGain[i] = s.hdrMaxLinearGain;
+            szLaser[i] = new JointLaserGammaEngine().step(darkHdr, 1000L, true, 1000, s).targetLaser;
+        }
+        check("f/7.0 screen size 100->150->200 varies peak, floor, maxGain, and laser monotonically",
+                szPeak[0] > szPeak[1] && szPeak[1] > szPeak[2]
+                        && szFloor[0] < szFloor[1] && szFloor[1] < szFloor[2]
+                        && szGain[0] > szGain[1] && szGain[1] > szGain[2]
+                        && szLaser[0] < szLaser[1] && szLaser[1] < szLaser[2]);
+
+        int[] gains = { 60, 100, 130 };
+        int[] gpPeak = new int[3], gpFloor = new int[3], gpLaser = new int[3];
+        for (int i = 0; i < 3; i++) {
+            ConfigStore.Settings s = new ConfigStore.Settings();
+            s.irisMode = ConfigStore.IRIS_F70;
+            s.screenSizeInches = 150;
+            s.screenGainPct = gains[i];
+            s.hdrLookMode = ConfigStore.LOOK_DARK;
+            ConfigStore.applyScreenBaselineBoth(s, true);
+            gpPeak[i] = s.measuredPeakNits;
+            gpFloor[i] = s.hdrDimmingFloor;
+            gpLaser[i] = new JointLaserGammaEngine().step(darkHdr, 1000L, true, 1000, s).targetLaser;
+        }
+        check("f/7.0 screen gain 0.60->1.00->1.30 varies peak, floor, and laser monotonically",
+                gpPeak[0] < gpPeak[1] && gpPeak[1] < gpPeak[2]
+                        && gpFloor[0] > gpFloor[1] && gpFloor[1] > gpFloor[2]
+                        && gpLaser[0] > gpLaser[1] && gpLaser[1] > gpLaser[2]);
+
+        // 2. f/7.0 (150" / 1.30G) Dark / Standard / Bright Look modes separate cleanly
+        int[] lkFloor = new int[3], lkStr = new int[3], lkLaser = new int[3];
+        for (int lk = 0; lk < 3; lk++) {
+            ConfigStore.Settings s = new ConfigStore.Settings();
+            s.irisMode = ConfigStore.IRIS_F70;
+            s.screenSizeInches = 150;
+            s.screenGainPct = 130;
+            s.hdrLookMode = lk;
+            ConfigStore.applyScreenBaselineBoth(s, true);
+            lkFloor[lk] = s.hdrDimmingFloor;
+            lkStr[lk] = s.hdrDimmingStrength;
+            lkLaser[lk] = new JointLaserGammaEngine().step(darkHdr, 1000L, true, 1000, s).targetLaser;
+        }
+        check("f/7.0 Look modes map to Deep/Cinema/Subtle with strictly rising floor and laser",
+                lkStr[0] == ConfigStore.STRENGTH_DEEP
+                        && lkStr[1] == ConfigStore.STRENGTH_CINEMA
+                        && lkStr[2] == ConfigStore.STRENGTH_SUBTLE
+                        && lkFloor[0] < lkFloor[1] && lkFloor[1] < lkFloor[2]
+                        && lkLaser[0] < lkLaser[1] && lkLaser[1] < lkLaser[2]);
+
+        // 3. ProfilePresets defaults have distinct Toe -4 / 0 / +6 and safe starter upgrade
+        ConfigStore.Settings base = new ConfigStore.Settings();
+        base.irisMode = ConfigStore.IRIS_F70;
+        base.screenSizeInches = 150;
+        base.screenGainPct = 130;
+        ConfigStore.applyScreenBaselineBoth(base, true);
+        ProfilePresets def = ProfilePresets.defaults(base);
+        check("Default ProfilePresets have distinct Toe -4 / 0 / +6 for HDR and SDR",
+                def.hdr[0].lowEndLutLiftPct == -4 && def.hdr[1].lowEndLutLiftPct == 0 && def.hdr[2].lowEndLutLiftPct == 6
+                        && def.sdr[0].lowEndLutLiftPct == -4 && def.sdr[1].lowEndLutLiftPct == 0 && def.sdr[2].lowEndLutLiftPct == 6);
+
+        String oldUntouched = "{\"hdr0_name\":\"Dark Room\",\"hdr0_look\":0,\"hdr0_toe\":0,\"hdr0_km\":0,\"hdr0_knee\":78,\"hdr0_mk\":50,"
+                + "\"hdr1_name\":\"Reference\",\"hdr1_look\":1,\"hdr1_toe\":0,\"hdr1_km\":0,\"hdr1_knee\":82,\"hdr1_mk\":50,"
+                + "\"hdr2_name\":\"Bright Room\",\"hdr2_look\":2,\"hdr2_toe\":0,\"hdr2_km\":0,\"hdr2_knee\":87,\"hdr2_mk\":50,"
+                + "\"sdr0_name\":\"Dark Room\",\"sdr0_look\":0,\"sdr0_toe\":0,\"sdr0_km\":0,\"sdr0_knee\":78,\"sdr0_mk\":50,\"sdr0_mode\":0,"
+                + "\"sdr1_name\":\"Reference\",\"sdr1_look\":1,\"sdr1_toe\":0,\"sdr1_km\":0,\"sdr1_knee\":82,\"sdr1_mk\":50,\"sdr1_mode\":0,"
+                + "\"sdr2_name\":\"Bright Room\",\"sdr2_look\":2,\"sdr2_toe\":0,\"sdr2_km\":0,\"sdr2_knee\":87,\"sdr2_mk\":50,\"sdr2_mode\":0}";
+        ProfilePresets upgraded = ProfilePresets.parse(oldUntouched, base);
+        boolean didUpgrade = upgraded.upgradeUntouchedStarterDefaults(base);
+        check("Untouched old Toe=0 starter presets upgrade to -4 / 0 / +6",
+                didUpgrade && upgraded.hdr[0].lowEndLutLiftPct == -4 && upgraded.hdr[2].lowEndLutLiftPct == 6
+                        && upgraded.sdr[0].lowEndLutLiftPct == -4 && upgraded.sdr[2].lowEndLutLiftPct == 6);
+
+        String customRenamed = oldUntouched.replace("Dark Room", "Late Night");
+        ProfilePresets custom = ProfilePresets.parse(customRenamed, base);
+        check("Custom-renamed starter presets are NOT overwritten by upgrade",
+                !custom.upgradeUntouchedStarterDefaults(base) && "Late Night".equals(custom.hdr[0].name)
+                        && custom.hdr[0].lowEndLutLiftPct == 0);
+
+        // 4. Hardware iris ring mapping round-trip for all 6 Titan Noir modes
+        int[] expectedHw = { 20, 30, 40, 55, 70, 0 };
+        boolean irisMapOk = true;
+        for (int m = 0; m < ConfigStore.IRIS_COUNT; m++) {
+            int hw = ConfigStore.irisModeToHardwareLevel(m);
+            if (hw != expectedHw[m] || ConfigStore.hardwareLevelToIrisMode(hw) != m) {
+                irisMapOk = false;
+            }
+        }
+        check("Iris mode <-> Titan Noir IGmTvManager hardware level round-trips for all 6 modes",
+                irisMapOk && ConfigStore.hardwareLevelToIrisMode(-1) == -1
+                        && ConfigStore.hardwareLevelToIrisMode(99) == -1);
+    }
+
+    private static void testDynamicToeAndIrisPresets() {
+        // 1. Constant vs Dynamic Toe at bright (L=1.0), mid (L=0.75), and dark (L=0.25)
+        DynamicLutSolver.Result idRef = DynamicLutSolver.solve(1.0, true, 6.0, 0.75,
+                ConfigStore.SHADOW_OFF, false, 0, ConfigStore.SDR_LUT_KNEE_COMP,
+                ConfigStore.KNEE_MODE_ADAPTIVE, 0.50, 170, ConfigStore.TOE_MODE_CONSTANT);
+        DynamicLutSolver.Result brightConst = DynamicLutSolver.solve(1.0, true, 6.0, 0.75,
+                ConfigStore.SHADOW_OFF, false, 12, ConfigStore.SDR_LUT_KNEE_COMP,
+                ConfigStore.KNEE_MODE_ADAPTIVE, 0.50, 170, ConfigStore.TOE_MODE_CONSTANT);
+        DynamicLutSolver.Result brightDyn = DynamicLutSolver.solve(1.0, true, 6.0, 0.75,
+                ConfigStore.SHADOW_OFF, false, 12, ConfigStore.SDR_LUT_KNEE_COMP,
+                ConfigStore.KNEE_MODE_ADAPTIVE, 0.50, 170, ConfigStore.TOE_MODE_DYNAMIC);
+        check("Constant Toe lifts near-black at L=1.0 while Dynamic Toe stays pure identity",
+                brightConst.lut[8] > idRef.lut[8] && brightDyn.isIdentity && brightDyn.lut[8] == idRef.lut[8]);
+
+        DynamicLutSolver.Result darkConst = DynamicLutSolver.solve(0.25, true, 6.0, 0.75,
+                ConfigStore.SHADOW_OFF, false, 12, ConfigStore.SDR_LUT_KNEE_COMP,
+                ConfigStore.KNEE_MODE_ADAPTIVE, 0.50, 170, ConfigStore.TOE_MODE_CONSTANT);
+        DynamicLutSolver.Result darkDyn = DynamicLutSolver.solve(0.25, true, 6.0, 0.75,
+                ConfigStore.SHADOW_OFF, false, 12, ConfigStore.SDR_LUT_KNEE_COMP,
+                ConfigStore.KNEE_MODE_ADAPTIVE, 0.50, 170, ConfigStore.TOE_MODE_DYNAMIC);
+        check("Dynamic Toe applies full lift at L=0.25 matching Constant Toe",
+                darkDyn.lut[8] == darkConst.lut[8] && darkDyn.lut[16] == darkConst.lut[16]);
+
+        DynamicLutSolver.Result midZero = DynamicLutSolver.solve(0.75, true, 6.0, 0.75,
+                ConfigStore.SHADOW_OFF, false, 0, ConfigStore.SDR_LUT_KNEE_COMP,
+                ConfigStore.KNEE_MODE_ADAPTIVE, 0.50, 170, ConfigStore.TOE_MODE_CONSTANT);
+        DynamicLutSolver.Result midConst = DynamicLutSolver.solve(0.75, true, 6.0, 0.75,
+                ConfigStore.SHADOW_OFF, false, 12, ConfigStore.SDR_LUT_KNEE_COMP,
+                ConfigStore.KNEE_MODE_ADAPTIVE, 0.50, 170, ConfigStore.TOE_MODE_CONSTANT);
+        DynamicLutSolver.Result midDyn = DynamicLutSolver.solve(0.75, true, 6.0, 0.75,
+                ConfigStore.SHADOW_OFF, false, 12, ConfigStore.SDR_LUT_KNEE_COMP,
+                ConfigStore.KNEE_MODE_ADAPTIVE, 0.50, 170, ConfigStore.TOE_MODE_DYNAMIC);
+        check("Dynamic Toe applies partial lift at L=0.75 between 0 and Constant Toe",
+                midDyn.lut[8] > midZero.lut[8] && midDyn.lut[8] < midConst.lut[8]);
+
+        // 2. ProfilePresets save & recall irisMode + toeMode cleanly
+        ConfigStore.Settings s = new ConfigStore.Settings();
+        s.screenSizeInches = 120; s.screenGainPct = 100; s.applyIrisPreset(ConfigStore.IRIS_F40);
+        ConfigStore.applyScreenBaselineBoth(s, true);
+        ProfilePresets pp = ProfilePresets.defaults(s);
+        check("Starter presets include distinct iris F-stops and toe modes",
+                pp.hdr[0].irisMode == ConfigStore.IRIS_F55 && pp.hdr[0].toeMode == ConfigStore.TOE_MODE_DYNAMIC
+                        && pp.hdr[1].irisMode == ConfigStore.IRIS_F40 && pp.hdr[1].toeMode == ConfigStore.TOE_MODE_CONSTANT
+                        && pp.hdr[2].irisMode == ConfigStore.IRIS_F20 && pp.hdr[2].toeMode == ConfigStore.TOE_MODE_CONSTANT);
+
+        pp.applySlot(true, 0, s);
+        int peakDark = s.measuredPeakNits;
+        int floorDark = s.hdrDimmingFloor;
+        boolean match0 = (pp.matchingSlot(true, s) == 0) && s.irisMode == ConfigStore.IRIS_F55
+                && s.hdrToeMode == ConfigStore.TOE_MODE_DYNAMIC && s.hdrLowEndLutLiftPct == -4;
+        pp.applySlot(true, 2, s);
+        check("Applying Dark Room vs Bright Room presets switches iris, peak nits, toeMode, and matchingSlot",
+                match0 && pp.matchingSlot(true, s) == 2 && s.irisMode == ConfigStore.IRIS_F20
+                        && s.hdrToeMode == ConfigStore.TOE_MODE_CONSTANT && s.hdrLowEndLutLiftPct == 6
+                        && s.measuredPeakNits > peakDark && s.hdrDimmingFloor > floorDark);
+
+        // 3. Custom save f/7.0 + Dynamic Toe round-trips through JSON and Backup/Restore
+        s.applyIrisPreset(ConfigStore.IRIS_F70);
+        s.hdrToeMode = ConfigStore.TOE_MODE_DYNAMIC;
+        s.hdrLowEndLutLiftPct = 8;
+        pp.saveSlot(true, 1, "Late f7", s);
+        String backupJson = SettingsCodec.exportBackup(s, PresetBook.starter(s), pp);
+        SettingsCodec.Backup restored = SettingsCodec.importBackup(backupJson, new ConfigStore.Settings());
+        check("Custom f/7.0 + Dynamic Toe preset round-trips through JSON and backup",
+                restored.profilePresets != null
+                        && restored.profilePresets.hdr[1].name.equals("Late f7")
+                        && restored.profilePresets.hdr[1].irisMode == ConfigStore.IRIS_F70
+                        && restored.profilePresets.hdr[1].toeMode == ConfigStore.TOE_MODE_DYNAMIC
+                        && restored.profilePresets.hdr[1].lowEndLutLiftPct == 8
+                        && restored.settings.hdrToeMode == ConfigStore.TOE_MODE_DYNAMIC);
+    }
+
+    private static void testSdrDarkFloorAndHdrAntiClip() {
+        // 1. Live dark SDR frame with small saturated color highlight must dim deep (< 100, previously 220)
+        ConfigStore.Settings sdrCfg = defaultCfg();
+        sdrCfg.sdrLookMode = ConfigStore.LOOK_DARK;
+        sdrCfg.sdrDimmingFloor = 13;
+        sdrCfg.sdrDimmingStrength = ConfigStore.STRENGTH_DEEP;
+        sdrCfg.sdrMaxLinearGain = 8.0f;
+        FrameMetrics darkSdr = makeMetrics(0.35, 7.1, 10.6, 22.7, 0.70, false);
+        darkSdr.p95PeakRgbPct = 47.5;
+        darkSdr.p995PeakRgbPct = 91.0;
+        JointLaserGammaEngine.StepResult sdrRes = new JointLaserGammaEngine().step(darkSdr, 1000L, false, 1000, sdrCfg);
+        check("Dark SDR frame with small saturated accent dims deeply (<100/1000)", sdrRes.targetLaser < 100);
+
+        // 2. HDR10 deep-dim Adaptive Knee eases earlier for extra 70%-100% highlight headroom
+        DynamicLutSolver.Result hdrDeep = DynamicLutSolver.solve(
+                0.15, true, 6.5, 0.75, ConfigStore.SHADOW_OFF, true, 0,
+                ConfigStore.SDR_LUT_KNEE_COMP, ConfigStore.KNEE_MODE_ADAPTIVE, 0.50, 202, ConfigStore.TOE_MODE_CONSTANT);
+        check("HDR10 deep-dim Adaptive Knee eases below 0.65 and preserves >=200 code steps in 70%-100%",
+                hdrDeep.effectiveKnee < 0.65 && (hdrDeep.lut[255] - hdrDeep.lut[178]) >= 200);
+
+        // 3. HDR10 specular highlight protection holds laser higher when P99.5 exceeds 30% linear
+        ConfigStore.Settings hdrCfg = defaultCfg();
+        hdrCfg.hdrLookMode = ConfigStore.LOOK_DARK;
+        hdrCfg.hdrDimmingFloor = 15;
+        hdrCfg.hdrDimmingStrength = ConfigStore.STRENGTH_DEEP;
+        hdrCfg.hdrMaxLinearGain = 7.67f;
+        hdrCfg.measuredPeakNits = 202;
+        FrameMetrics pureDarkHdr = makeMetrics(0.4, 8.0, 11.0, 20.0, 0.90, false);
+        FrameMetrics specHdr = makeMetrics(0.4, 8.0, 11.0, 62.0, 0.90, false);
+        int lDark = new JointLaserGammaEngine().step(pureDarkHdr, 1000L, true, 1000, hdrCfg).targetLaser;
+        int lSpec = new JointLaserGammaEngine().step(specHdr, 1000L, true, 1000, hdrCfg).targetLaser;
+        check("HDR10 pure dark dims deep (<120) while specular highlight raises headroom (lSpec > lDark + 80)",
+                lDark < 120 && lSpec > lDark + 80);
+    }
+
+    private static void testTitanNoirCalibratedOpticalModel() {
+        double o1000 = DynamicLutSolver.laserToOptical(1000, 1000, ConfigStore.LASER_CURVE_SOFT_DIODE);
+        double o500 = DynamicLutSolver.laserToOptical(500, 1000, ConfigStore.LASER_CURVE_SOFT_DIODE);
+        double o31 = DynamicLutSolver.laserToOptical(31, 1000, ConfigStore.LASER_CURVE_SOFT_DIODE);
+        double o3 = DynamicLutSolver.laserToOptical(3, 1000, ConfigStore.LASER_CURVE_SOFT_DIODE);
+        check("H0063 SOFT_DIODE optical curve matches measured DAC+tempcoeff points",
+                Math.abs(o1000 - 1.0) < 1e-6
+                        && Math.abs(o500 - 0.667) < 0.005
+                        && Math.abs(o31 - 0.355) < 0.005
+                        && Math.abs(o3 - 0.336) < 0.005);
+
+        double c500 = DynamicLutSolver.laserToOptical(500, 500, ConfigStore.LASER_CURVE_SOFT_DIODE);
+        double c3 = DynamicLutSolver.laserToOptical(3, 500, ConfigStore.LASER_CURVE_SOFT_DIODE);
+        check("H0063 optical curve scales cleanly with reduced ceiling=500",
+                Math.abs(c500 - 1.0) < 1e-6 && Math.abs(c3 - 0.504) < 0.01);
+
+        ConfigStore.Settings sdrCfg = defaultCfg();
+        sdrCfg.sdrLookMode = ConfigStore.LOOK_DARK;
+        sdrCfg.sdrDimmingFloor = 13;
+        sdrCfg.sdrDimmingStrength = ConfigStore.STRENGTH_DEEP;
+        sdrCfg.sdrMaxLinearGain = 8.0f;
+        FrameMetrics pausedDarkSdr = makeMetrics(0.18, 5.5, 6.7, 24.7, 0.93, false);
+        pausedDarkSdr.p95PeakRgbPct = 10.6;
+        pausedDarkSdr.p995PeakRgbPct = 96.9;
+        JointLaserGammaEngine.StepResult res = new JointLaserGammaEngine().step(pausedDarkSdr, 1000L, false, 1000, sdrCfg);
+        double net = res.appliedOpticalRatio * res.lutResult.linearGain;
+        check("Paused dark SDR scene stays optically calibrated (L*G ~= 1.0, gain 2.7..2.95, codeScale < 1.66)",
+                res.targetLaser < 60
+                        && res.lutResult.linearGain >= 2.70 && res.lutResult.linearGain <= 2.95
+                        && res.lutResult.codeScale < 1.66
+                        && net >= 0.98 && net <= 1.02);
+    }
+
+    private static void testWebControlServerOptionalPin() {
+        try {
+            ConfigStore.Settings initial = new ConfigStore.Settings();
+            check("Default Web Remote settings have no PIN required",
+                    !initial.webUiPinEnabled && !initial.isWebPinActive());
+            AtomicReference<ConfigStore.Settings> storeRef = new AtomicReference<>(initial);
+            AtomicBoolean bypassRef = new AtomicBoolean(false);
+            AtomicReference<PresetBook> bookRef = new AtomicReference<>(PresetBook.starter(initial));
+            AtomicReference<ProfilePresets> ppRef = new AtomicReference<>(ProfilePresets.defaults(initial));
+            WebControlServer server = new WebControlServer(0, new WebControlServer.Backend() {
+                @Override public ConfigStore.Settings getSettings() { return storeRef.get(); }
+                @Override public void updateSettings(ConfigStore.Settings next) { storeRef.set(next); }
+                @Override public DynamicEngineService.TelemetrySnapshot getTelemetry() { return new DynamicEngineService.TelemetrySnapshot(); }
+                @Override public boolean isBypassActive() { return bypassRef.get(); }
+                @Override public void setBypassActive(boolean bypass) { bypassRef.set(bypass); }
+                @Override public PresetBook getPresets() { return bookRef.get(); }
+                @Override public void updatePresets(PresetBook book) { bookRef.set(book); }
+                @Override public ProfilePresets getProfilePresets() { return ppRef.get(); }
+                @Override public void updateProfilePresets(ProfilePresets presets) { ppRef.set(presets); }
+            });
+            server.start();
+            try {
+                String baseUrl = "http://127.0.0.1:" + server.getPort();
+                HttpResp auth = httpCall(baseUrl, "GET", "/api/auth", null, null);
+                check("No-PIN /api/auth returns authenticated=true pinEnabled=false",
+                        auth.code == 200
+                                && auth.body.contains("\"authenticated\":true")
+                                && auth.body.contains("\"pinEnabled\":false"));
+                HttpResp stOpen = httpCall(baseUrl, "GET", "/api/status", null, null);
+                HttpResp cfgOpen = httpCall(baseUrl, "POST", "/api/config", "{\"hudEnabled\":false}", null);
+                check("No-PIN /api/status and /api/config succeed without cookie",
+                        stOpen.code == 200 && cfgOpen.code == 200 && !storeRef.get().hudEnabled);
+
+                String html = httpCall(baseUrl, "GET", "/", null, null).body;
+                int r = html.indexOf("id=\"btnResetDefaults\"");
+                int sc = html.indexOf("id=\"setupCard\"");
+                int g = html.indexOf("id=\"globalPane\"");
+                int pt = html.indexOf("id=\"btnPinToggle\"");
+                int ni = html.indexOf("id=\"newPinInput\"");
+                int sp = html.indexOf("id=\"btnSavePin\"");
+                check("PIN Lock controls live above Setup & Tools (after Reset, before globalPane)",
+                        r > 0 && sc > r && g > sc && pt > r && pt < sc && ni > r && ni < sc && sp > r && sp < sc);
+
+                HttpResp badShort = httpCall(baseUrl, "POST", "/api/pin", "{\"enabled\":true,\"pin\":\"12\"}", null);
+                HttpResp badAlpha = httpCall(baseUrl, "POST", "/api/pin", "{\"enabled\":true,\"pin\":\"12ab\"}", null);
+                check("Invalid custom PINs (too short / non-numeric) return 400",
+                        badShort.code == 400 && badAlpha.code == 400 && !storeRef.get().isWebPinActive());
+
+                HttpResp enablePin = httpCall(baseUrl, "POST", "/api/pin", "{\"enabled\":true,\"pin\":\"2468\"}", null);
+                String cookie = (enablePin.setCookie != null) ? enablePin.setCookie.split(";")[0].trim() : "";
+                check("Setting custom 4-digit PIN returns 200 + session cookie and activates lock",
+                        enablePin.code == 200 && cookie.contains("XGIMI_SID=")
+                                && storeRef.get().isWebPinActive()
+                                && "2468".equals(storeRef.get().webUiPin)
+                                && enablePin.body.contains("\"webUiPinEnabled\":true")
+                                && !enablePin.body.contains("2468"));
+
+                HttpResp withCookie = httpCall(baseUrl, "GET", "/api/status", null, cookie);
+                HttpResp withoutCookie = httpCall(baseUrl, "GET", "/api/status", null, null);
+                HttpResp loginPin = httpCall(baseUrl, "POST", "/api/login", "{\"pin\":\"2468\"}", null);
+                check("Active custom PIN keeps setter signed in, blocks unauth (401), allows PIN login",
+                        withCookie.code == 200 && withoutCookie.code == 401 && loginPin.code == 200);
+
+                HttpResp disablePin = httpCall(baseUrl, "POST", "/api/pin", "{\"enabled\":false}", cookie);
+                HttpResp openAgain = httpCall(baseUrl, "GET", "/api/status", null, null);
+                check("Removing PIN unlocks Web Remote and clears stored PIN",
+                        disablePin.code == 200
+                                && !storeRef.get().isWebPinActive()
+                                && storeRef.get().webUiPin.isEmpty()
+                                && openAgain.code == 200);
+            } finally {
+                server.stop();
+            }
+        } catch (Exception e) {
+            failed++;
+            System.out.println("FAIL: testWebControlServerOptionalPin exception: " + e);
+            e.printStackTrace(System.out);
+        }
+    }
+
+    private static void testDolbyVisionAndHdr10PlusSupport() {
+        check("HDR format labels & dynamic HDR detection match PictureManager enum",
+                "SDR".equals(XgimiHardwareBridge.hdrTypeLabel(0, false))
+                        && "HDR10".equals(XgimiHardwareBridge.hdrTypeLabel(1, true))
+                        && "Dolby Vision".equals(XgimiHardwareBridge.hdrTypeLabel(2, true))
+                        && "HLG".equals(XgimiHardwareBridge.hdrTypeLabel(4, true))
+                        && "HDR10+".equals(XgimiHardwareBridge.hdrTypeLabel(5, true))
+                        && "HDR Vivid".equals(XgimiHardwareBridge.hdrTypeLabel(6, true))
+                        && !XgimiHardwareBridge.isDynamicHdrFormat(1)
+                        && !XgimiHardwareBridge.isDynamicHdrFormat(4)
+                        && XgimiHardwareBridge.isDynamicHdrFormat(2)
+                        && XgimiHardwareBridge.isDynamicHdrFormat(5)
+                        && XgimiHardwareBridge.isDynamicHdrFormat(6));
+
+        check("Screen size/gain snap cleanly to Dolby Vision Tmax units",
+                ConfigStore.screenSizeToDolbySize(100) == 100
+                        && ConfigStore.screenSizeToDolbySize(135) == 140
+                        && ConfigStore.screenSizeToDolbySize(150) == 150
+                        && ConfigStore.screenSizeToDolbySize(200) == 200
+                        && ConfigStore.screenGainToDolbyGain(60) == 6
+                        && ConfigStore.screenGainToDolbyGain(100) == 10
+                        && ConfigStore.screenGainToDolbyGain(150) == 15);
+
+        ConfigStore.Settings cfg = defaultCfg();
+        cfg.hdrDimmingFloor = 15;
+        cfg.hdrDimmingStrength = ConfigStore.STRENGTH_DEEP;
+        cfg.hdrMaxLinearGain = 8.0f;
+        cfg.hdrHighlightKneePct = 75;
+        FrameMetrics dark = makeMetrics(0.35, 10.0, 14.0, 35.0, 0.90, false);
+        JointLaserGammaEngine.StepResult rHdr10 = new JointLaserGammaEngine().step(dark, 1000L, true, XgimiHardwareBridge.HDR_TYPE_HDR10, 1000, cfg);
+        JointLaserGammaEngine.StepResult rDv = new JointLaserGammaEngine().step(dark, 1000L, true, XgimiHardwareBridge.HDR_TYPE_DOLBY_VISION, 1000, cfg);
+        JointLaserGammaEngine.StepResult rPlus = new JointLaserGammaEngine().step(dark, 1000L, true, XgimiHardwareBridge.HDR_TYPE_HDR10_PLUS, 1000, cfg);
+        check("Dolby Vision & HDR10+ keep gentler adaptive knee than static HDR10 with L*G ~= 1.0",
+                rDv.lutResult.effectiveKnee > rHdr10.lutResult.effectiveKnee + 0.05
+                        && rPlus.lutResult.effectiveKnee > rHdr10.lutResult.effectiveKnee + 0.05
+                        && Math.abs(rDv.appliedOpticalRatio * rDv.lutResult.linearGain - 1.0) < 0.02);
+
+        try {
+            ConfigStore.Settings s0 = new ConfigStore.Settings();
+            java.util.concurrent.atomic.AtomicInteger dvMode = new java.util.concurrent.atomic.AtomicInteger(0);
+            DynamicEngineService.TelemetrySnapshot snap = new DynamicEngineService.TelemetrySnapshot();
+            snap.isHdr = true;
+            snap.hdrType = XgimiHardwareBridge.HDR_TYPE_DOLBY_VISION;
+            snap.dvTmaxSize = 150;
+            snap.dvTmaxGain = 15;
+            WebControlServer server = new WebControlServer(0, new WebControlServer.Backend() {
+                @Override public ConfigStore.Settings getSettings() { return s0; }
+                @Override public void updateSettings(ConfigStore.Settings next) {}
+                @Override public DynamicEngineService.TelemetrySnapshot getTelemetry() { snap.dvPicMode = dvMode.get(); return snap; }
+                @Override public boolean isBypassActive() { return false; }
+                @Override public void setBypassActive(boolean bypass) {}
+                @Override public PresetBook getPresets() { return PresetBook.starter(s0); }
+                @Override public void updatePresets(PresetBook book) {}
+                @Override public boolean setDolbyVisionPicMode(int mode) { dvMode.set(mode); return true; }
+            });
+            server.start();
+            try {
+                String baseUrl = "http://127.0.0.1:" + server.getPort();
+                HttpResp st = httpCall(baseUrl, "GET", "/api/status", null, null);
+                HttpResp badMode = httpCall(baseUrl, "POST", "/api/dolby-mode", "{\"mode\":5}", null);
+                HttpResp okMode = httpCall(baseUrl, "POST", "/api/dolby-mode", "{\"mode\":1}", null);
+                check("Web API exposes Dolby Vision telemetry & validates /api/dolby-mode",
+                        st.code == 200
+                                && st.body.contains("\"hdrLabel\":\"Dolby Vision\"")
+                                && st.body.contains("\"dvTmaxSize\":150")
+                                && st.body.contains("\"dvTmaxGain\":15")
+                                && badMode.code == 400
+                                && okMode.code == 200
+                                && dvMode.get() == 1
+                                && okMode.body.contains("\"dvPicMode\":1"));
+            } finally {
+                server.stop();
+            }
+        } catch (Exception e) {
+            failed++;
+            System.out.println("FAIL: testDolbyVisionAndHdr10PlusSupport exception: " + e);
+            e.printStackTrace(System.out);
+        }
+    }
+
+    private static void testFourProfileTabsAndIndependentSettings() {
+        check("profileForSignal maps SDR, HDR10, HDR10+, HDR Vivid, and Dolby Vision independently",
+                ConfigStore.profileForSignal(false, 0) == ConfigStore.PROFILE_SDR
+                        && ConfigStore.profileForSignal(true, 1) == ConfigStore.PROFILE_HDR10
+                        && ConfigStore.profileForSignal(true, 4) == ConfigStore.PROFILE_HDR10
+                        && ConfigStore.profileForSignal(true, 5) == ConfigStore.PROFILE_HDR10_PLUS
+                        && ConfigStore.profileForSignal(true, 6) == ConfigStore.PROFILE_HDR10_PLUS
+                        && ConfigStore.profileForSignal(true, 2) == ConfigStore.PROFILE_DOLBY_VISION);
+
+        // Verify engine reads each profile's independent toe & look settings
+        ConfigStore.Settings cfg = defaultCfg();
+        cfg.hdrLowEndLutLiftPct = 0;
+        cfg.hdr10pLowEndLutLiftPct = -14;
+        cfg.dvLowEndLutLiftPct = 14;
+        FrameMetrics dark = makeMetrics(0.35, 10.0, 14.0, 35.0, 0.90, false);
+        JointLaserGammaEngine.StepResult rH = new JointLaserGammaEngine().step(dark, 1000L, true, 1, 1000, cfg);
+        JointLaserGammaEngine.StepResult rP = new JointLaserGammaEngine().step(dark, 1000L, true, 5, 1000, cfg);
+        JointLaserGammaEngine.StepResult rD = new JointLaserGammaEngine().step(dark, 1000L, true, 2, 1000, cfg);
+        check("Independent HDR10 / HDR10+ / DV toe settings produce distinct LUT outputs",
+                rP.lutResult.lut[12] < rH.lutResult.lut[12] && rD.lutResult.lut[12] > rH.lutResult.lut[12]);
+
+        try {
+            ConfigStore.Settings s0 = new ConfigStore.Settings();
+            ConfigStore.applyScreenBaselineBoth(s0, true);
+            AtomicReference<ConfigStore.Settings> storeRef = new AtomicReference<>(s0);
+            AtomicReference<ProfilePresets> ppRef = new AtomicReference<>(ProfilePresets.defaults(s0));
+            WebControlServer server = new WebControlServer(0, new WebControlServer.Backend() {
+                @Override public ConfigStore.Settings getSettings() { return storeRef.get(); }
+                @Override public void updateSettings(ConfigStore.Settings next) { storeRef.set(next); }
+                @Override public DynamicEngineService.TelemetrySnapshot getTelemetry() { return new DynamicEngineService.TelemetrySnapshot(); }
+                @Override public boolean isBypassActive() { return false; }
+                @Override public void setBypassActive(boolean bypass) {}
+                @Override public PresetBook getPresets() { return PresetBook.starter(s0); }
+                @Override public void updatePresets(PresetBook book) {}
+                @Override public ProfilePresets getProfilePresets() { return ppRef.get(); }
+                @Override public void updateProfilePresets(ProfilePresets presets) { ppRef.set(presets); }
+            });
+            server.start();
+            try {
+                String baseUrl = "http://127.0.0.1:" + server.getPort();
+                String html = httpCall(baseUrl, "GET", "/", null, null).body;
+                check("Served HTML has all 4 dedicated profile tabs, preset cards, and DV mode card",
+                        html.contains("id=\"tabSdr\"")
+                                && html.contains("id=\"tabHdr\"")
+                                && html.contains("id=\"tabHdr10p\"")
+                                && html.contains("id=\"tabDv\"")
+                                && html.contains("id=\"pHdr10pBtn0\"")
+                                && html.contains("id=\"pDvBtn0\"")
+                                && html.contains("id=\"dvModeCard\"")
+                                && html.contains("id=\"hdr10pNote\""));
+
+                HttpResp patchDv = httpCall(baseUrl, "POST", "/api/config",
+                        "{\"dvLookMode\":0,\"dvLowEndLutLiftPct\":-10,\"hdr10pLookMode\":2,\"hdr10pLowEndLutLiftPct\":12}", null);
+                ConfigStore.Settings after = storeRef.get();
+                check("POST /api/config updates DV & HDR10+ independently without touching HDR10 or SDR",
+                        patchDv.code == 200
+                                && after.dvLookMode == ConfigStore.LOOK_DARK
+                                && after.dvLowEndLutLiftPct == -10
+                                && after.hdr10pLookMode == ConfigStore.LOOK_BRIGHT
+                                && after.hdr10pLowEndLutLiftPct == 12
+                                && after.hdrLookMode == ConfigStore.LOOK_STANDARD
+                                && after.hdrLowEndLutLiftPct == 0
+                                && after.sdrLookMode == ConfigStore.LOOK_STANDARD
+                                && after.sdrLowEndLutLiftPct == 0);
+
+                HttpResp saveDv = httpCall(baseUrl, "POST", "/api/profile-presets",
+                        "{\"profile\":\"dv\",\"slot\":0,\"action\":\"save\",\"name\":\"DV Cinema\"}", null);
+                HttpResp saveP = httpCall(baseUrl, "POST", "/api/profile-presets",
+                        "{\"profile\":\"hdr10p\",\"slot\":2,\"action\":\"save\",\"name\":\"HDR10+ Day\"}", null);
+                String backupJson = SettingsCodec.exportBackup(after, PresetBook.starter(after), ppRef.get());
+                SettingsCodec.Backup restored = SettingsCodec.importBackup(backupJson, new ConfigStore.Settings());
+                check("4-profile presets save via API and round-trip through Backup/Restore",
+                        saveDv.code == 200 && saveP.code == 200
+                                && saveDv.body.contains("\"dvActive\":0")
+                                && saveP.body.contains("\"hdr10pActive\":2")
+                                && "DV Cinema".equals(restored.profilePresets.dv[0].name)
+                                && "HDR10+ Day".equals(restored.profilePresets.hdr10p[2].name)
+                                && restored.settings.dvLowEndLutLiftPct == -10
+                                && restored.settings.hdr10pLowEndLutLiftPct == 12);
+            } finally {
+                server.stop();
+            }
+        } catch (Exception e) {
+            failed++;
+            System.out.println("FAIL: testFourProfileTabsAndIndependentSettings exception: " + e);
+            e.printStackTrace(System.out);
+        }
+    }
+
+    private static void testVssElfNeededParser() {
+        try {
+            // Minimal valid little-endian ELF64 with PT_LOAD (base 0x1000 -> file 0x0), PT_DYNAMIC, and DT_STRTAB
+            byte[] strTab = "\0liblog.so\0libvsscapture_dep.so\0vendor.test-V1-ndk.so\0".getBytes(StandardCharsets.US_ASCII);
+            byte[] elf = new byte[512];
+            elf[0] = 0x7F; elf[1] = 'E'; elf[2] = 'L'; elf[3] = 'F';
+            elf[4] = 2; // ELF64
+            elf[5] = 1; // little-endian
+            putU64(elf, 32, 64);  // e_phoff
+            putU16(elf, 54, 56);  // e_phentsize
+            putU16(elf, 56, 2);   // e_phnum
+
+            // PH0: PT_LOAD (offset=0, vaddr=0x1000, filesz=512, memsz=512)
+            putU32(elf, 64, 1);
+            putU64(elf, 64 + 8, 0);
+            putU64(elf, 64 + 16, 0x1000);
+            putU64(elf, 64 + 32, 512);
+            putU64(elf, 64 + 40, 512);
+
+            // PH1: PT_DYNAMIC (offset=256, vaddr=0x1100, filesz=96)
+            putU32(elf, 120, 2);
+            putU64(elf, 120 + 8, 256);
+            putU64(elf, 120 + 16, 0x1100);
+            putU64(elf, 120 + 32, 96);
+            putU64(elf, 120 + 40, 96);
+
+            // Dynamic entries at offset 256
+            int d = 256;
+            putU64(elf, d, 5); putU64(elf, d + 8, 0x1180); d += 16; // DT_STRTAB -> file offset 384
+            putU64(elf, d, 10); putU64(elf, d + 8, strTab.length); d += 16; // DT_STRSZ
+            putU64(elf, d, 1); putU64(elf, d + 8, 1); d += 16;  // liblog.so
+            putU64(elf, d, 1); putU64(elf, d + 8, 11); d += 16; // libvsscapture_dep.so
+            putU64(elf, d, 1); putU64(elf, d + 8, 32); d += 16; // vendor.test-V1-ndk.so
+            putU64(elf, d, 0); putU64(elf, d + 8, 0);           // DT_NULL
+
+            System.arraycopy(strTab, 0, elf, 384, strTab.length);
+
+            java.io.File tmp = java.io.File.createTempFile("test-elf-", ".so");
+            java.io.File junk = java.io.File.createTempFile("test-junk-", ".so");
+            try {
+                try (java.io.FileOutputStream fos = new java.io.FileOutputStream(tmp)) { fos.write(elf); }
+                try (java.io.FileOutputStream fos = new java.io.FileOutputStream(junk)) { fos.write("not an elf".getBytes(StandardCharsets.US_ASCII)); }
+                List<String> deps = VssLumaCapture.parseElfNeeded(tmp);
+                check("ELF64 DT_NEEDED parses all 3 dependencies",
+                        deps.equals(Arrays.asList("liblog.so", "libvsscapture_dep.so", "vendor.test-V1-ndk.so")));
+                check("ELF64 parser returns empty list for non-ELF file",
+                        VssLumaCapture.parseElfNeeded(junk).isEmpty());
+                java.util.Set<String> pub = VssLumaCapture.loadPublicLibraries();
+                check("Public library filter skips libc/liblog but keeps vendor libs",
+                        pub.contains("libc.so") && pub.contains("liblog.so") && !pub.contains("vendor.test-V1-ndk.so"));
+            } finally {
+                tmp.delete();
+                junk.delete();
+            }
+        } catch (Exception e) {
+            failed++;
+            System.out.println("FAIL: testVssElfNeededParser exception: " + e);
         }
     }
 }
