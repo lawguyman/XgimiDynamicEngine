@@ -1,12 +1,12 @@
 <#
 .SYNOPSIS
-    Guided one-click installer for XGIMI Dynamic Engine v1.7.0 on XGIMI Titan Noir Max.
+    Guided one-click installer for XGIMI Dynamic Engine v1.8.0 on XGIMI Titan Noir Max.
     - Auto-downloads Android Platform-Tools (ADB) if missing
     - If Network ADB (port 5555) is not yet enabled, downloads SystemUI Tuner,
       renames it to SystemUITuner.apk1 (XGIMI's file manager won't open .apk),
       copies it to a FAT32/exFAT USB stick, and guides turning on USB/Network ADB
     - Removes legacy com.xgimi.eblcontrol if present
-    - Installs XgimiDynamicEngine-v1.7.0.apk, grants Overlay & Android 14 restricted
+    - Installs XgimiDynamicEngine-v1.8.0.apk, grants Overlay, Install & Android 14 restricted
       settings permissions, enables & verifies RemoteHotkeyService, and launches the app.
 
 .EXAMPLE
@@ -27,7 +27,7 @@ $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.ServicePointManager]::SecurityProtocol
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$EngineApk = Join-Path $ScriptDir "XgimiDynamicEngine-v1.7.0.apk"
+$EngineApk = Join-Path $ScriptDir "XgimiDynamicEngine-v1.8.0.apk"
 $SysUiApk1 = Join-Path $ScriptDir "SystemUITuner.apk1"
 $SysUiUrl = "https://github.com/zacharee/Tweaker/releases/download/362/SystemUITuner_362-release.apk"
 $PlatformToolsUrl = "https://dl.google.com/android/repository/platform-tools-latest-windows.zip"
@@ -322,10 +322,10 @@ if ($hasLegacy -match "com\.xgimi\.eblcontrol") {
 }
 
 Write-Host ""
-Write-Host "[3/5] Installing XGIMI Dynamic Engine v1.7.0..." -ForegroundColor Cyan
+Write-Host "[3/5] Installing XGIMI Dynamic Engine v1.8.0..." -ForegroundColor Cyan
 & $Adb -s $Device install -r $EngineApk
 if ($LASTEXITCODE -ne 0) { throw "Failed to install XGIMI Dynamic Engine APK." }
-Write-Host "[OK] Installed v1.7.0." -ForegroundColor Green
+Write-Host "[OK] Installed v1.8.0." -ForegroundColor Green
 
 Write-Host ""
 Write-Host "[4/5] Granting Overlay, Restricted Settings & Remote Hotkey permissions..." -ForegroundColor Cyan
@@ -333,6 +333,8 @@ Invoke-AdbShellIgnoreErr $Device "appops set com.xgimi.dynamicengine SYSTEM_ALER
 Invoke-AdbShellIgnoreErr $Device "appops set --uid com.xgimi.dynamicengine SYSTEM_ALERT_WINDOW allow"
 Invoke-AdbShellIgnoreErr $Device "appops set com.xgimi.dynamicengine ACCESS_RESTRICTED_SETTINGS allow"
 Invoke-AdbShellIgnoreErr $Device "appops set --uid com.xgimi.dynamicengine ACCESS_RESTRICTED_SETTINGS allow"
+Invoke-AdbShellIgnoreErr $Device "appops set com.xgimi.dynamicengine REQUEST_INSTALL_PACKAGES allow"
+Invoke-AdbShellIgnoreErr $Device "appops set --uid com.xgimi.dynamicengine REQUEST_INSTALL_PACKAGES allow"
 
 $targetLong = "com.xgimi.dynamicengine/com.xgimi.dynamicengine.RemoteHotkeyService"
 $targetShort = "com.xgimi.dynamicengine/.RemoteHotkeyService"
