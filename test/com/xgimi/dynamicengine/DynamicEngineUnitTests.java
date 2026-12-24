@@ -70,6 +70,9 @@ public final class DynamicEngineUnitTests {
         testDolbyVisionAndHdr10PlusSupport();
         testFourProfileTabsAndIndependentSettings();
         testHdr10DtmChoiceAndSt2084Compensation();
+        testSmarterSceneDetectionAndSmoothness();
+        testUsabilityUpgradesPwaCorsAutoIrisAndHdr10Presets();
+        testReleaseUpdaterParsingVersionCompareAndWebApi();
 
         System.out.printf(Locale.US, "\nSUMMARY: %d passed, %d failed\n", passed, failed);
         if (failed > 0) System.exit(1);
@@ -373,8 +376,8 @@ public final class DynamicEngineUnitTests {
         FrameMetrics darkCut = makeMetrics(0.8, 14.0, 20.0, 30.0, 0.92, true);
 
         int[] modes = { ConfigStore.TRANSITION_LOW, ConfigStore.TRANSITION_MEDIUM, ConfigStore.TRANSITION_HIGH };
-        double[] upCaps = { 1.60, 3.00, 5.20 };
-        double[] dnCaps = { 1.10, 2.00, 3.40 };
+        double[] upCaps = { 0.95, 1.65, 2.80 };
+        double[] dnCaps = { 0.65, 1.15, 1.90 };
         int[] upAfter200 = new int[3];
         int[] dnAfter200 = new int[3];
         boolean capsRespected = true;
@@ -1320,11 +1323,11 @@ public final class DynamicEngineUnitTests {
                 String baseUrl = "http://127.0.0.1:" + server.getPort();
 
                 HttpResp html = httpCall(baseUrl, "GET", "/", null, null);
-                check("Web UI GET / returns 200 HTML with v1.7.0 screen baseline, 3-slot presets, Glossary & Advanced drawer",
+                check("Web UI GET / returns 200 HTML with v1.8.0 screen baseline, 3-slot presets, Glossary & Advanced drawer",
                         html.code == 200
                                 && html.body.contains("XGIMI Titan Noir Dynamic Engine")
                                 && html.body.contains("Enter your Web Remote PIN")
-                                && html.body.contains("v1.7.0")
+                                && html.body.contains("v1.8.0")
                                 && html.body.contains("screenSizeSlider")
                                 && html.body.contains("screenGainSlider")
                                 && html.body.contains("3,481 lm")
@@ -1379,10 +1382,10 @@ public final class DynamicEngineUnitTests {
                 check("Web UI unauth /api/status returns 401", unauth.code == 401);
 
                 HttpResp authPre = httpCall(baseUrl, "GET", "/api/auth", null, null);
-                check("Web UI /api/auth unauthenticated=false v1.7.0",
+                check("Web UI /api/auth unauthenticated=false v1.8.0",
                         authPre.code == 200
                                 && authPre.body.contains("\"authenticated\":false")
-                                && authPre.body.contains("\"version\":\"1.7.0\""));
+                                && authPre.body.contains("\"version\":\"1.8.0\""));
 
                 HttpResp loginOk = httpCall(baseUrl, "POST", "/api/login", "{\"pin\":\"482915\"}", null);
                 check("Web UI valid PIN login returns 200 + HttpOnly SameSite cookie",
@@ -1777,20 +1780,22 @@ public final class DynamicEngineUnitTests {
                 int pinIdx = html.indexOf("id=\"btnPinToggle\"");
                 int setupIdx = html.indexOf("id=\"setupCard\"");
                 int globalIdx = html.indexOf("id=\"globalPane\"");
+                int irisIdx = html.indexOf("id=\"lblHwIris\"");
                 int screenIdx = html.indexOf("id=\"screenSizeSlider\"");
+                int gainIdx = html.indexOf("id=\"screenGainSlider\"");
                 int profilesCardIdx = html.indexOf("id=\"profilesCard\"");
                 int profilePaneIdx = html.indexOf("id=\"profilePane\"");
                 int fftbCardIdx = html.indexOf("id=\"fftbCard\"");
                 int fftbIdx = html.indexOf("id=\"btnFftb\"");
                 int advIdx = html.indexOf("id=\"advDiagDrawer\"");
-                check("Web UI order: Intro(Master+HUD+Reset) -> PIN -> Setup&Tools(General) -> PictureProfiles -> FFTB -> Advanced",
+                check("Web UI order: Intro(Master+HUD+Reset) -> PIN -> Setup&Tools(Iris) -> PictureProfiles -> FFTB -> Advanced(ScreenSize+Gain)",
                         masterIdx > 0 && hudIdx > masterIdx && hudIdx == hudLastIdx
                                 && resetIdx > masterIdx && pinIdx > resetIdx
                                 && setupIdx > pinIdx && globalIdx > setupIdx
-                                && screenIdx > globalIdx && screenIdx < profilesCardIdx
+                                && irisIdx > globalIdx && irisIdx < profilesCardIdx
                                 && profilesCardIdx > globalIdx && profilePaneIdx > profilesCardIdx
                                 && fftbCardIdx > profilePaneIdx && fftbIdx > fftbCardIdx
-                                && advIdx > fftbIdx);
+                                && advIdx > fftbIdx && screenIdx > advIdx && gainIdx > advIdx);
 
                 HttpResp resetUnauth = httpCall(baseUrl, "POST", "/api/reset", "", null);
                 check("Unauthenticated POST /api/reset returns 401", resetUnauth.code == 401);
@@ -2538,6 +2543,533 @@ public final class DynamicEngineUnitTests {
         } catch (Exception e) {
             failed++;
             System.out.println("FAIL: testVssElfNeededParser exception: " + e);
+        }
+    }
+
+    private static void fillSceneA(byte[] buf) {
+        // Left-bright cool blue/cyan pattern with vertical structure
+        for (int y = 0; y < 1080; y++) {
+            int rowBase = y * 1920 * 4;
+            int yMod = (y / 90) % 2;
+            for (int x = 0; x < 1920; x++) {
+                int i = rowBase + x * 4;
+                int left = (x < 960) ? 1 : 0;
+                int stripe = ((x / 120) % 2 == 0) ? 1 : 0;
+                int r = left == 1 ? (25 + stripe * 20) : (10 + yMod * 12);
+                int g = left == 1 ? (70 + stripe * 55) : (18 + yMod * 14);
+                int b = left == 1 ? (120 + stripe * 95) : (26 + yMod * 18);
+                buf[i] = (byte) r;
+                buf[i + 1] = (byte) g;
+                buf[i + 2] = (byte) b;
+                buf[i + 3] = (byte) 255;
+            }
+        }
+    }
+
+    private static void fillSceneB(byte[] buf) {
+        // Right-bright warm amber/red pattern unrelated to Scene A
+        for (int y = 0; y < 1080; y++) {
+            int rowBase = y * 1920 * 4;
+            int yMod = ((y / 120) % 2 == 0) ? 1 : 0;
+            for (int x = 0; x < 1920; x++) {
+                int i = rowBase + x * 4;
+                int right = (x >= 960) ? 1 : 0;
+                int checker = (right == 1 && (((x / 160) + yMod) % 2 == 0)) ? 1 : 0;
+                int r = right == 1 ? (110 + checker * 125) : (12 + (yMod ^ 1) * 10);
+                int g = right == 1 ? (75 + checker * 80) : (8 + (yMod ^ 1) * 6);
+                int b = right == 1 ? (20 + checker * 25) : (6 + (yMod ^ 1) * 4);
+                buf[i] = (byte) r;
+                buf[i + 1] = (byte) g;
+                buf[i + 2] = (byte) b;
+                buf[i + 3] = (byte) 255;
+            }
+        }
+    }
+
+    private static void fillPanningStripes(byte[] buf, int offsetX) {
+        for (int y = 0; y < 1080; y++) {
+            int rowBase = y * 1920 * 4;
+            int vGrad = (y * 60) / 1080;
+            for (int x = 0; x < 1920; x++) {
+                int sx = (x + offsetX) % 1920;
+                if (sx < 0) sx += 1920;
+                int band = (sx / 240) % 4;
+                int r, g, b;
+                if (band == 0) { r = 200; g = 60 + vGrad; b = 40; }
+                else if (band == 1) { r = 30; g = 180; b = 80 + vGrad; }
+                else if (band == 2) { r = 40 + vGrad; g = 70; b = 210; }
+                else { r = 18; g = 22; b = 30; }
+                int i = rowBase + x * 4;
+                buf[i] = (byte) r;
+                buf[i + 1] = (byte) g;
+                buf[i + 2] = (byte) b;
+                buf[i + 3] = (byte) 255;
+            }
+        }
+    }
+
+    private static void testSmarterSceneDetectionAndSmoothness() {
+        byte[] buf = new byte[1920 * 1080 * 4];
+        byte[] sceneA = new byte[1920 * 1080 * 4];
+        byte[] sceneB = new byte[1920 * 1080 * 4];
+        fillSceneA(sceneA);
+        fillSceneB(sceneB);
+        FrameMetrics m = new FrameMetrics();
+
+        // 1. Horizontal camera pan rejection (120 px/frame = 1 block/frame shift across 10 frames)
+        VssLumaCapture vssPan = new VssLumaCapture();
+        boolean panFalseCut = false;
+        boolean panFalseDissolve = false;
+        for (int f = 0; f < 10; f++) {
+            fillPanningStripes(buf, f * 120);
+            vssPan.analyzeFrameForTest(buf, m, true, 14, false, 16, 2000, 26, 0, false, 170);
+            if (m.shotCutDetected) panFalseCut = true;
+            if (m.dissolveActive || m.dissolveEnded) panFalseDissolve = true;
+        }
+        check("Pan rejection: 120px/frame horizontal pan produces zero cuts and zero dissolves",
+                !panFalseCut && !panFalseDissolve);
+
+        // 2. Partial foreground motion rejection (~15% of blocks changed)
+        VssLumaCapture vssFg = new VssLumaCapture();
+        System.arraycopy(sceneA, 0, buf, 0, buf.length);
+        for (int f = 0; f < 5; f++) {
+            vssFg.analyzeFrameForTest(buf, m, true, 14, false, 16, 2000, 26, 0, false, 170);
+        }
+        for (int y = 300; y < 700; y++) {
+            int rowBase = y * 1920 * 4;
+            for (int x = 600; x < 1100; x++) {
+                int i = rowBase + x * 4;
+                buf[i] = (byte) 240;
+                buf[i + 1] = (byte) 220;
+                buf[i + 2] = (byte) 180;
+            }
+        }
+        vssFg.analyzeFrameForTest(buf, m, true, 14, false, 16, 2000, 26, 0, false, 170);
+        check("Partial foreground motion (~15% blocks) does not trigger hard cut", !m.shotCutDetected);
+
+        // 3. Real hard cut detection (Scene A -> unrelated Scene B)
+        VssLumaCapture vssCut = new VssLumaCapture();
+        for (int f = 0; f < 6; f++) {
+            vssCut.analyzeFrameForTest(sceneA, m, true, 14, false, 16, 2000, 26, 0, false, 170);
+        }
+        vssCut.analyzeFrameForTest(sceneB, m, true, 14, false, 16, 2000, 26, 0, false, 170);
+        boolean cutFired = m.shotCutDetected;
+        vssCut.analyzeFrameForTest(sceneB, m, true, 14, false, 16, 2000, 26, 0, false, 170);
+        boolean cutHoldQuiet = !m.shotCutDetected;
+        check("Real hard cut fires on cut frame and settles on hold frame", cutFired && cutHoldQuiet);
+
+        // 4. Multi-frame flash return-to-scene rejection (Scene A -> 2 white frames -> Scene A)
+        VssLumaCapture vssFlash = new VssLumaCapture();
+        for (int f = 0; f < 6; f++) {
+            vssFlash.analyzeFrameForTest(sceneA, m, true, 14, false, 16, 2000, 26, 0, false, 170);
+        }
+        Arrays.fill(buf, (byte) 245);
+        vssFlash.analyzeFrameForTest(buf, m, true, 14, false, 16, 2000, 26, 0, false, 170);
+        vssFlash.analyzeFrameForTest(buf, m, true, 14, false, 16, 2000, 26, 0, false, 170);
+        vssFlash.analyzeFrameForTest(sceneA, m, true, 14, false, 16, 2000, 26, 0, false, 170);
+        check("Multi-frame flash return-to-scene sets flashReturnDetected and suppresses shotCutDetected",
+                m.flashReturnDetected && !m.shotCutDetected);
+
+        // Engine cancels pending/active cut on flashReturnDetected
+        ConfigStore.Settings cfg = defaultCfg();
+        JointLaserGammaEngine flashEng = new JointLaserGammaEngine();
+        FrameMetrics dark = makeMetrics(0.8, 14.0, 20.0, 30.0, 0.92, false);
+        int baseFlashLaser = flashEng.step(dark, 1000L, false, 1000, cfg).targetLaser;
+        FrameMetrics whiteFlash = makeMetrics(80.0, 95.0, 98.0, 99.0, 0.0, true);
+        flashEng.step(whiteFlash, 1040L, false, 1000, cfg);
+        FrameMetrics retScene = dark.copy();
+        retScene.flashReturnDetected = true;
+        JointLaserGammaEngine.StepResult afterRet = flashEng.step(retScene, 1080L, false, 1000, cfg);
+        check("Engine cancels cut mode on flashReturnDetected and stays near Scene A",
+                !afterRet.fastCutActive && Math.abs(afterRet.targetLaser - baseFlashLaser) < 40);
+
+        // 5. Consecutive-cut strobe/whip-pan rejection in engine
+        JointLaserGammaEngine strobeEng = new JointLaserGammaEngine();
+        strobeEng.step(dark, 1000L, false, 1000, cfg);
+        FrameMetrics strobeBright = makeMetrics(35.0, 80.0, 90.0, 98.0, 0.05, true);
+        boolean strobeLatched = false;
+        for (int f = 1; f <= 4; f++) {
+            JointLaserGammaEngine.StepResult sr = strobeEng.step(strobeBright, 1000L + f * 40L, false, 1000, cfg);
+            if (sr.fastCutActive) strobeLatched = true;
+        }
+        check("Consecutive shotCutDetected frames (strobe/whip-pan) never latch fastCutActive", !strobeLatched);
+
+        // 6. Slow 16-frame linear dissolve detection (Scene A -> Scene B + 6 steady frames)
+        VssLumaCapture vssDis = new VssLumaCapture();
+        for (int f = 0; f < 6; f++) {
+            vssDis.analyzeFrameForTest(sceneA, m, true, 14, false, 16, 2000, 26, 0, false, 170);
+        }
+        boolean sawDissolveActive = false;
+        boolean sawDissolveEnded = false;
+        boolean dissolveFalseCut = false;
+        for (int f = 1; f <= 16; f++) {
+            float alpha = f / 16.0f;
+            float inv = 1.0f - alpha;
+            for (int i = 0; i < buf.length; i += 4) {
+                buf[i] = (byte) Math.round((sceneA[i] & 0xFF) * inv + (sceneB[i] & 0xFF) * alpha);
+                buf[i + 1] = (byte) Math.round((sceneA[i + 1] & 0xFF) * inv + (sceneB[i + 1] & 0xFF) * alpha);
+                buf[i + 2] = (byte) Math.round((sceneA[i + 2] & 0xFF) * inv + (sceneB[i + 2] & 0xFF) * alpha);
+                buf[i + 3] = (byte) 255;
+            }
+            vssDis.analyzeFrameForTest(buf, m, true, 14, false, 16, 2000, 26, 0, false, 170);
+            if (m.dissolveActive) sawDissolveActive = true;
+            if (m.dissolveEnded) sawDissolveEnded = true;
+            if (m.shotCutDetected) dissolveFalseCut = true;
+        }
+        for (int f = 0; f < 6; f++) {
+            vssDis.analyzeFrameForTest(sceneB, m, true, 14, false, 16, 2000, 26, 0, false, 170);
+            if (m.dissolveActive) sawDissolveActive = true;
+            if (m.dissolveEnded) sawDissolveEnded = true;
+            if (m.shotCutDetected) dissolveFalseCut = true;
+        }
+        check("Slow 16-frame dissolve triggers dissolveActive & dissolveEnded with zero false cuts",
+                sawDissolveActive && sawDissolveEnded && !dissolveFalseCut);
+
+        // 7. Smoothness envelope & dissolve-vs-steady-vs-cut pace ordering (Medium)
+        FrameMetrics brightHold = makeMetrics(35.0, 80.0, 90.0, 98.0, 0.05, false);
+        FrameMetrics brightCut = brightHold.copy();
+        brightCut.shotCutDetected = true;
+        FrameMetrics brightDis = brightHold.copy();
+        brightDis.dissolveActive = true;
+
+        JointLaserGammaEngine eSteady = new JointLaserGammaEngine();
+        JointLaserGammaEngine eDis = new JointLaserGammaEngine();
+        JointLaserGammaEngine eCut = new JointLaserGammaEngine();
+        eSteady.step(dark, 1000L, false, 1000, cfg);
+        eDis.step(dark, 1000L, false, 1000, cfg);
+        eCut.step(dark, 1000L, false, 1000, cfg);
+
+        // Feed cut frame at 1040, then hold frames through 1440 (400ms later)
+        double cutPrevOpt = eCut.step(brightCut, 1040L, false, 1000, cfg).appliedOpticalRatio;
+        eSteady.step(brightHold, 1040L, false, 1000, cfg);
+        eDis.step(brightDis, 1040L, false, 1000, cfg);
+
+        double firstCutStep = 0.0;
+        double midCutStep = 0.0;
+        double peakCutRate = 0.0;
+        int lSteady = 0, lDis = 0, lCut = 0;
+        for (int k = 1; k <= 10; k++) {
+            long t = 1040L + k * 40L;
+            lSteady = eSteady.step(brightHold, t, false, 1000, cfg).targetLaser;
+            lDis = eDis.step(brightDis, t, false, 1000, cfg).targetLaser;
+            JointLaserGammaEngine.StepResult rc = eCut.step(brightHold, t, false, 1000, cfg);
+            double dLog = Math.log(Math.max(0.003, rc.appliedOpticalRatio) / Math.max(0.003, cutPrevOpt));
+            if (k == 1) firstCutStep = dLog;
+            if (k == 5) midCutStep = dLog;
+            peakCutRate = Math.max(peakCutRate, dLog / 0.040);
+            cutPrevOpt = rc.appliedOpticalRatio;
+            lCut = rc.targetLaser;
+        }
+        check("C1 cut ease-in: first 40ms step is gentler than mid-ramp step and stays <= 1.65/s (with quantization margin)",
+                firstCutStep < midCutStep && peakCutRate <= 1.65 + 0.15);
+        check("Transition pace ordering after 400ms: steady < dissolve < hard cut",
+                lSteady < lDis && lDis < lCut);
+
+        // 8. C1 ceiling shoulder preserves dark/mid calibration and stays strictly monotonic
+        ConfigStore.Settings shoulderCfg = defaultCfg();
+        shoulderCfg.sdrDimmingFloor = 25;
+        shoulderCfg.sdrDimmingStrength = ConfigStore.STRENGTH_CINEMA;
+        double prevOpt = -1.0;
+        boolean monoShoulder = true;
+        double yMid = 0.0, yNearTop = 0.0, yTop = 0.0;
+        for (int step = 0; step <= 20; step++) {
+            double p = 1.0 + step * 1.5; // spans norm 0..1+
+            FrameMetrics fm = makeMetrics(p, Math.min(95.0, p * 2.5), Math.min(97.0, p * 2.8), Math.min(99.0, p * 3.0), Math.max(0.0, 0.9 - p * 0.03), false);
+            JointLaserGammaEngine.StepResult sr = new JointLaserGammaEngine().step(fm, 1000L, false, 1000, shoulderCfg);
+            if (sr.targetOpticalRatio < prevOpt - 1e-6) monoShoulder = false;
+            prevOpt = sr.targetOpticalRatio;
+            if (step == 0) yMid = sr.targetOpticalRatio;
+            if (step == 12) yNearTop = sr.targetOpticalRatio;
+            if (step == 20) yTop = sr.targetOpticalRatio;
+        }
+        check("C1 ceiling shoulder is monotonic and smoothly approaches 1.0",
+                monoShoulder && yMid < yNearTop && yNearTop <= yTop && Math.abs(yTop - 1.0) < 0.005);
+    }
+
+    private static void testUsabilityUpgradesPwaCorsAutoIrisAndHdr10Presets() {
+        // 1. HDR10 Tone Mapping saved/applied/matched/backed up in ProfilePresets
+        ConfigStore.Settings base = new ConfigStore.Settings();
+        base.screenSizeInches = 120;
+        base.screenGainPct = 100;
+        base.applyIrisPreset(ConfigStore.IRIS_F40);
+        ConfigStore.applyScreenBaselineBoth(base, true);
+        ProfilePresets pp = ProfilePresets.defaults(base);
+
+        ConfigStore.Settings sSt = base.copy();
+        sSt.applyIrisPreset(ConfigStore.IRIS_F55);
+        sSt.hdr10UseNativeDtm = false;
+        sSt.hdr10St2084TrackEnabled = true;
+        sSt.hdr10NativeDtmMidtonePct = 0;
+        sSt.hdr10NativeDtmHighlightPct = 0;
+        pp.saveSlot(ConfigStore.PROFILE_HDR10, 0, "PQ Track", sSt);
+
+        ConfigStore.Settings sDtm = base.copy();
+        sDtm.applyIrisPreset(ConfigStore.IRIS_F20);
+        sDtm.hdr10UseNativeDtm = true;
+        sDtm.hdr10St2084TrackEnabled = false;
+        sDtm.hdr10NativeDtmMidtonePct = -10;
+        sDtm.hdr10NativeDtmHighlightPct = -8;
+        pp.saveSlot(ConfigStore.PROFILE_HDR10, 1, "Native DTM", sDtm);
+
+        ConfigStore.Settings target = base.copy();
+        pp.applySlot(ConfigStore.PROFILE_HDR10, 1, target);
+        check("HDR10 ProfilePreset applySlot restores Native DTM, midtone, highlight, and iris",
+                target.hdr10UseNativeDtm && !target.hdr10St2084TrackEnabled
+                        && target.hdr10NativeDtmMidtonePct == -10
+                        && target.hdr10NativeDtmHighlightPct == -8
+                        && target.irisMode == ConfigStore.IRIS_F20
+                        && target.irisModeForProfile(ConfigStore.PROFILE_HDR10) == ConfigStore.IRIS_F20
+                        && pp.matchingSlot(ConfigStore.PROFILE_HDR10, target) == 1);
+
+        pp.applySlot(ConfigStore.PROFILE_HDR10, 0, target);
+        check("HDR10 ProfilePreset applySlot restores ST.2084 Track and mismatch clears matchingSlot",
+                !target.hdr10UseNativeDtm && target.hdr10St2084TrackEnabled
+                        && target.irisMode == ConfigStore.IRIS_F55
+                        && pp.matchingSlot(ConfigStore.PROFILE_HDR10, target) == 0);
+
+        target.hdr10St2084TrackEnabled = false;
+        check("HDR10 matchingSlot detects ST.2084 Track difference",
+                pp.matchingSlot(ConfigStore.PROFILE_HDR10, target) == -1);
+
+        String apiJson = pp.toApiJson(sDtm);
+        check("ProfilePresets API JSON includes HDR10 DTM fields",
+                apiJson.contains("\"hdr10UseNativeDtm\":true")
+                        && apiJson.contains("\"hdr10St2084TrackEnabled\":true")
+                        && apiJson.contains("\"hdr10NativeDtmMidtonePct\":-10")
+                        && apiJson.contains("\"hdr10NativeDtmHighlightPct\":-8"));
+
+        // 2. Auto-Iris per Format & SettingsCodec activeProfile + backup round-trip
+        ConfigStore.Settings autoCfg = new ConfigStore.Settings();
+        java.util.Map<String, Object> patchMap = new java.util.HashMap<>();
+        patchMap.put("autoIrisPerFormat", Boolean.TRUE);
+        patchMap.put("irisMode", Long.valueOf(ConfigStore.IRIS_F55));
+        patchMap.put("activeProfile", "dv");
+        String applyErr = SettingsCodec.apply(patchMap, autoCfg);
+        check("SettingsCodec applies autoIrisPerFormat + activeProfile iris memory",
+                applyErr == null && autoCfg.autoIrisPerFormat
+                        && autoCfg.irisMode == ConfigStore.IRIS_F55
+                        && autoCfg.irisModeForProfile(ConfigStore.PROFILE_DOLBY_VISION) == ConfigStore.IRIS_F55
+                        && autoCfg.irisModeForProfile(ConfigStore.PROFILE_SDR) == ConfigStore.IRIS_F40);
+
+        String bk = SettingsCodec.exportBackup(autoCfg, PresetBook.starter(autoCfg), pp);
+        SettingsCodec.Backup restored = SettingsCodec.importBackup(bk, new ConfigStore.Settings());
+        check("Backup round-trips autoIrisPerFormat, per-format iris modes, and HDR10 DTM presets",
+                restored.settings.autoIrisPerFormat
+                        && restored.settings.irisModeForProfile(ConfigStore.PROFILE_DOLBY_VISION) == ConfigStore.IRIS_F55
+                        && restored.profilePresets.hdr[1].hdr10UseNativeDtm
+                        && restored.profilePresets.hdr[1].hdr10NativeDtmMidtonePct == -10
+                        && restored.profilePresets.hdr[0].hdr10St2084TrackEnabled);
+
+        // 3. PWA, Companion Phone App API (CORS + OPTIONS + Bearer Auth + /api/discover), & UI polish
+        try {
+            ConfigStore.Settings pinCfg = autoCfg.copy();
+            pinCfg.webUiPinEnabled = true;
+            pinCfg.webUiPin = "2468";
+            final AtomicReference<ConfigStore.Settings> storeRef = new AtomicReference<>(pinCfg);
+            final AtomicReference<ProfilePresets> ppRef = new AtomicReference<>(pp);
+            WebControlServer server = new WebControlServer(0, new WebControlServer.Backend() {
+                @Override public ConfigStore.Settings getSettings() { return storeRef.get(); }
+                @Override public void updateSettings(ConfigStore.Settings next) { storeRef.set(next.copy()); }
+                @Override public DynamicEngineService.TelemetrySnapshot getTelemetry() { return new DynamicEngineService.TelemetrySnapshot(); }
+                @Override public boolean isBypassActive() { return false; }
+                @Override public void setBypassActive(boolean bypass) {}
+                @Override public PresetBook getPresets() { return PresetBook.starter(storeRef.get()); }
+                @Override public void updatePresets(PresetBook book) {}
+                @Override public ProfilePresets getProfilePresets() { return ppRef.get().copy(); }
+                @Override public void updateProfilePresets(ProfilePresets nextPp) { ppRef.set(nextPp.copy()); }
+            });
+            server.start();
+            try {
+                String baseUrl = "http://127.0.0.1:" + server.getPort();
+                HttpResp manifest = httpCall(baseUrl, "GET", "/manifest.webmanifest", null, null);
+                HttpResp icon = httpCall(baseUrl, "GET", "/icon.svg", null, null);
+                HttpResp disc = httpCall(baseUrl, "GET", "/api/discover", null, null);
+                check("PWA manifest, icon SVG, and /api/discover succeed unauthenticated without leaking PIN",
+                        manifest.code == 200 && manifest.body.contains("\"display\":\"standalone\"")
+                                && icon.code == 200 && icon.body.contains("<svg")
+                                && disc.code == 200
+                                && disc.body.contains("\"app\":\"XgimiDynamicEngine\"")
+                                && disc.body.contains("\"version\":\"1.8.0\"")
+                                && !disc.body.contains("2468"));
+
+                int optCode = 0;
+                String acao = null;
+                String acah = null;
+                try (java.net.Socket optSock = new java.net.Socket("127.0.0.1", server.getPort())) {
+                    optSock.setSoTimeout(3000);
+                    OutputStream os = optSock.getOutputStream();
+                    String rawReq = "OPTIONS /api/status HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: http://localhost:3000\r\nConnection: close\r\n\r\n";
+                    os.write(rawReq.getBytes(StandardCharsets.US_ASCII));
+                    os.flush();
+                    java.io.BufferedReader br = new java.io.BufferedReader(
+                            new java.io.InputStreamReader(optSock.getInputStream(), StandardCharsets.US_ASCII));
+                    String line = br.readLine();
+                    if (line != null && line.contains(" 204 ")) optCode = 204;
+                    while ((line = br.readLine()) != null && !line.isEmpty()) {
+                        if (line.toLowerCase(Locale.US).startsWith("access-control-allow-origin:")) {
+                            acao = line.substring(line.indexOf(':') + 1).trim();
+                        } else if (line.toLowerCase(Locale.US).startsWith("access-control-allow-headers:")) {
+                            acah = line.substring(line.indexOf(':') + 1).trim();
+                        }
+                    }
+                }
+                check("CORS OPTIONS preflight returns 204 with Origin echo and Authorization header",
+                        optCode == 204 && "http://localhost:3000".equals(acao)
+                                && acah != null && acah.contains("Authorization"));
+
+                HttpResp loginResp = httpCall(baseUrl, "POST", "/api/login", "{\"pin\":\"2468\"}", null);
+                Object tokObj = WebControlServer.parseFlatJsonObject(loginResp.body).get("token");
+                String token = (tokObj instanceof String) ? (String) tokObj : "";
+                check("POST /api/login returns Bearer token alongside session cookie",
+                        loginResp.code == 200 && token.length() >= 16);
+
+                HttpURLConnection bOk = (HttpURLConnection) new URL(baseUrl + "/api/status").openConnection();
+                bOk.setRequestMethod("GET");
+                bOk.setRequestProperty("Authorization", "Bearer " + token);
+                int bOkCode = bOk.getResponseCode();
+                bOk.disconnect();
+
+                HttpURLConnection bAuth = (HttpURLConnection) new URL(baseUrl + "/api/auth").openConnection();
+                bAuth.setRequestMethod("GET");
+                bAuth.setRequestProperty("Authorization", "Bearer " + token);
+                int bAuthCode = bAuth.getResponseCode();
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                try (InputStream is = bAuth.getInputStream()) {
+                    byte[] tmp = new byte[1024]; int n;
+                    while ((n = is.read(tmp)) >= 0) baos.write(tmp, 0, n);
+                }
+                String bAuthBody = new String(baos.toByteArray(), StandardCharsets.UTF_8);
+                bAuth.disconnect();
+
+                HttpURLConnection bBad = (HttpURLConnection) new URL(baseUrl + "/api/status").openConnection();
+                bBad.setRequestMethod("GET");
+                bBad.setRequestProperty("Authorization", "Bearer invalid-token");
+                int bBadCode = bBad.getResponseCode();
+                bBad.disconnect();
+
+                check("Bearer token authenticates /api/status and /api/auth without cookies; bogus token gets 401",
+                        bOkCode == 200 && bAuthCode == 200
+                                && bAuthBody.contains("\"authenticated\":true")
+                                && bBadCode == 401);
+
+                String html = httpCall(baseUrl, "GET", "/", null, null).body;
+                int firstIris = html.indexOf("class=\"iris-grid\"");
+                int lastIris = html.lastIndexOf("class=\"iris-grid\"");
+                check("Web UI includes stickyBar, Auto-Iris, PWA manifest, single iris-grid, fixed DV hint, and [DIS] scope badge",
+                        html.contains("id=\"stickyBar\"")
+                                && html.contains("id=\"btnAutoIris\"")
+                                && html.contains("/manifest.webmanifest")
+                                && firstIris > 0 && firstIris == lastIris
+                                && html.contains("auto-sync from <b>Advanced &amp; Diagnostics</b>")
+                                && html.contains("[DIS]"));
+            } finally {
+                server.stop();
+            }
+        } catch (Exception e) {
+            failed++;
+            System.out.println("FAIL: testUsabilityUpgradesPwaCorsAutoIrisAndHdr10Presets exception: " + e);
+            e.printStackTrace(System.out);
+        }
+    }
+
+    private static void testReleaseUpdaterParsingVersionCompareAndWebApi() {
+        check("compareVersions handles semver, leading v, and pre-release tags",
+                ReleaseUpdater.compareVersions("1.8.0", "1.7.0") > 0
+                        && ReleaseUpdater.compareVersions("v1.10.0", "1.9.0") > 0
+                        && ReleaseUpdater.compareVersions("v1.8.0", "1.8.0") == 0
+                        && ReleaseUpdater.compareVersions("1.4.2", "1.5.0") < 0
+                        && ReleaseUpdater.compareVersions("v1.8.0-beta", "1.8.0") == 0);
+
+        check("isAllowedGitHubUrl enforces HTTPS and exact GitHub host allowlist",
+                ReleaseUpdater.isAllowedGitHubUrl("https://github.com/lawguyman/XgimiDynamicEngine/releases/download/v1.7.0/app.apk")
+                        && ReleaseUpdater.isAllowedGitHubUrl("https://objects.githubusercontent.com/some/path")
+                        && ReleaseUpdater.isAllowedGitHubUrl("https://release-assets.githubusercontent.com/some/path")
+                        && !ReleaseUpdater.isAllowedGitHubUrl("http://github.com/lawguyman/XgimiDynamicEngine")
+                        && !ReleaseUpdater.isAllowedGitHubUrl("https://github.com.evil.com/app.apk")
+                        && !ReleaseUpdater.isAllowedGitHubUrl("file:///sdcard/app.apk")
+                        && !ReleaseUpdater.isAllowedGitHubUrl(""));
+
+        String sampleReleases = "["
+                + "{\"tag_name\":\"v1.9.0\",\"name\":\"v1.9.0\",\"draft\":false,\"prerelease\":false,"
+                + "\"published_at\":\"2026-12-25T10:00:00Z\",\"body\":\"Line1\\nLine2 \\\"quoted\\\"\","
+                + "\"html_url\":\"https://github.com/lawguyman/XgimiDynamicEngine/releases/tag/v1.9.0\","
+                + "\"assets\":[{\"name\":\"XgimiDynamicEngine-v1.9.0.apk\",\"size\":160000,"
+                + "\"browser_download_url\":\"https://github.com/lawguyman/XgimiDynamicEngine/releases/download/v1.9.0/XgimiDynamicEngine-v1.9.0.apk\"}]},"
+                + "{\"tag_name\":\"v1.8.0\",\"name\":\"v1.8.0\",\"draft\":false,\"prerelease\":false,"
+                + "\"published_at\":\"2026-12-24T10:00:00Z\",\"body\":\"Current\","
+                + "\"html_url\":\"https://github.com/lawguyman/XgimiDynamicEngine/releases/tag/v1.8.0\","
+                + "\"assets\":[{\"name\":\"XgimiDynamicEngine-v1.8.0.apk\",\"size\":158000,"
+                + "\"browser_download_url\":\"https://github.com/lawguyman/XgimiDynamicEngine/releases/download/v1.8.0/XgimiDynamicEngine-v1.8.0.apk\"}]},"
+                + "{\"tag_name\":\"v1.7.0\",\"name\":\"v1.7.0\",\"draft\":false,\"prerelease\":false,"
+                + "\"published_at\":\"2026-12-22T10:00:00Z\",\"body\":\"Older\","
+                + "\"html_url\":\"https://github.com/lawguyman/XgimiDynamicEngine/releases/tag/v1.7.0\","
+                + "\"assets\":[{\"name\":\"XgimiDynamicEngine-v1.7.0.apk\",\"size\":152325,"
+                + "\"browser_download_url\":\"https://github.com/lawguyman/XgimiDynamicEngine/releases/download/v1.7.0/XgimiDynamicEngine-v1.7.0.apk\"}]},"
+                + "{\"tag_name\":\"v9.9.9\",\"draft\":true,\"assets\":[{\"name\":\"d.apk\",\"browser_download_url\":\"https://github.com/d.apk\"}]},"
+                + "{\"tag_name\":\"v1.3.0\",\"draft\":false,\"assets\":[{\"name\":\"notes.txt\",\"browser_download_url\":\"https://github.com/n.txt\"}]}"
+                + "]";
+        List<ReleaseUpdater.ReleaseInfo> parsed = ReleaseUpdater.parseReleasesJson(sampleReleases, "1.8.0");
+        check("parseReleasesJson skips drafts & non-APK releases, unescapes body, and computes relation",
+                parsed.size() == 3
+                        && "v1.9.0".equals(parsed.get(0).tagName) && "newer".equals(parsed.get(0).relation)
+                        && "Line1\nLine2 \"quoted\"".equals(parsed.get(0).body)
+                        && parsed.get(0).apkSize == 160000L
+                        && "v1.8.0".equals(parsed.get(1).tagName) && "current".equals(parsed.get(1).relation)
+                        && "v1.7.0".equals(parsed.get(2).tagName) && "older".equals(parsed.get(2).relation));
+
+        try {
+            ConfigStore.Settings s0 = new ConfigStore.Settings();
+            s0.webUiPinEnabled = true;
+            s0.webUiPin = "2468";
+            final String fakeJson = ReleaseUpdater.buildStatusJson(
+                    "1.8.0", 12345L, true, "v1.9.0", true, "idle", 0, "", "Loaded 3", "", parsed);
+            final AtomicReference<String> lastAction = new AtomicReference<>("");
+            WebControlServer server = new WebControlServer(0, new WebControlServer.Backend() {
+                @Override public ConfigStore.Settings getSettings() { return s0; }
+                @Override public void updateSettings(ConfigStore.Settings next) {}
+                @Override public DynamicEngineService.TelemetrySnapshot getTelemetry() { return new DynamicEngineService.TelemetrySnapshot(); }
+                @Override public boolean isBypassActive() { return false; }
+                @Override public void setBypassActive(boolean bypass) {}
+                @Override public PresetBook getPresets() { return PresetBook.starter(s0); }
+                @Override public void updatePresets(PresetBook book) {}
+                @Override public String checkUpdatesJson(boolean forceRefresh) { return fakeJson; }
+                @Override public String getUpdateStateJson() { return fakeJson; }
+                @Override public String startUpdateActionJson(String action, String tag) {
+                    lastAction.set(action + ":" + tag);
+                    return fakeJson;
+                }
+            });
+            server.start();
+            try {
+                String baseUrl = "http://127.0.0.1:" + server.getPort();
+                HttpResp unauth = httpCall(baseUrl, "GET", "/api/updates", null, null);
+                HttpResp login = httpCall(baseUrl, "POST", "/api/login", "{\"pin\":\"2468\"}", null);
+                String cookie = login.setCookie.split(";")[0].trim();
+                HttpResp getUpd = httpCall(baseUrl, "GET", "/api/updates?refresh=1", null, cookie);
+                HttpResp badAct = httpCall(baseUrl, "POST", "/api/updates", "{\"tag\":\"v1.9.0\"}", cookie);
+                HttpResp instAct = httpCall(baseUrl, "POST", "/api/updates", "{\"action\":\"install\",\"tag\":\"v1.9.0\"}", cookie);
+                String html = httpCall(baseUrl, "GET", "/", null, null).body;
+
+                check("Web API /api/updates enforces auth, serves releases, and dispatches actions",
+                        unauth.code == 401
+                                && getUpd.code == 200 && getUpd.body.contains("\"latestTag\":\"v1.9.0\"")
+                                && badAct.code == 400
+                                && instAct.code == 200 && "install:v1.9.0".equals(lastAction.get()));
+                check("Web UI contains Updates & Version Manager controls in Advanced drawer",
+                        html.contains("id=\"updatesSec\"")
+                                && html.contains("id=\"btnCheckUpdates\"")
+                                && html.contains("id=\"selReleaseVer\"")
+                                && html.contains("id=\"btnInstallVer\"")
+                                && html.contains("id=\"btnSaveApk1\"")
+                                && html.contains("id=\"btnUninstallCur\"")
+                                && html.indexOf("id=\"updatesSec\"") > html.indexOf("id=\"advDiagDrawer\""));
+            } finally {
+                server.stop();
+            }
+        } catch (Exception e) {
+            failed++;
+            System.out.println("FAIL: testReleaseUpdaterParsingVersionCompareAndWebApi exception: " + e);
+            e.printStackTrace(System.out);
         }
     }
 }
