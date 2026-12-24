@@ -23,9 +23,22 @@ final class ProfilePresets {
         int highlightKneePct;
         int manualKneeInputPct;
         int sdrLutMode;
+        boolean hdr10UseNativeDtm;
+        boolean hdr10St2084TrackEnabled;
+        int hdr10NativeDtmMidtonePct;
+        int hdr10NativeDtmHighlightPct;
 
         Slot(String name, int irisMode, int lookMode, int toeMode, int lowEndLutLiftPct,
              int kneeMode, int highlightKneePct, int manualKneeInputPct, int sdrLutMode) {
+            this(name, irisMode, lookMode, toeMode, lowEndLutLiftPct,
+                    kneeMode, highlightKneePct, manualKneeInputPct, sdrLutMode,
+                    false, false, 0, 0);
+        }
+
+        Slot(String name, int irisMode, int lookMode, int toeMode, int lowEndLutLiftPct,
+             int kneeMode, int highlightKneePct, int manualKneeInputPct, int sdrLutMode,
+             boolean hdr10UseNativeDtm, boolean hdr10St2084TrackEnabled,
+             int hdr10NativeDtmMidtonePct, int hdr10NativeDtmHighlightPct) {
             this.name = name;
             this.irisMode = ConfigStore.clamp(irisMode, 0, ConfigStore.IRIS_COUNT - 1);
             this.lookMode = ConfigStore.clamp(lookMode, ConfigStore.LOOK_DARK, ConfigStore.LOOK_BRIGHT);
@@ -38,11 +51,19 @@ final class ProfilePresets {
             this.manualKneeInputPct = ConfigStore.clampManualKnee(manualKneeInputPct);
             this.sdrLutMode = ConfigStore.clamp(sdrLutMode,
                     ConfigStore.SDR_LUT_KNEE_COMP, ConfigStore.SDR_LUT_DYNAMIC_GAMMA);
+            this.hdr10UseNativeDtm = hdr10UseNativeDtm;
+            this.hdr10St2084TrackEnabled = hdr10St2084TrackEnabled;
+            this.hdr10NativeDtmMidtonePct = ConfigStore.clamp(hdr10NativeDtmMidtonePct,
+                    ConfigStore.LOW_END_LUT_MIN, ConfigStore.LOW_END_LUT_MAX);
+            this.hdr10NativeDtmHighlightPct = ConfigStore.clamp(hdr10NativeDtmHighlightPct,
+                    ConfigStore.LOW_END_LUT_MIN, ConfigStore.LOW_END_LUT_MAX);
         }
 
         Slot copy() {
             return new Slot(name, irisMode, lookMode, toeMode, lowEndLutLiftPct,
-                    kneeMode, highlightKneePct, manualKneeInputPct, sdrLutMode);
+                    kneeMode, highlightKneePct, manualKneeInputPct, sdrLutMode,
+                    hdr10UseNativeDtm, hdr10St2084TrackEnabled,
+                    hdr10NativeDtmMidtonePct, hdr10NativeDtmHighlightPct);
         }
     }
 
@@ -166,6 +187,7 @@ final class ProfilePresets {
         Slot s = slotsFor(profile)[slotIdx];
         boolean irisChanged = (target.irisMode != s.irisMode);
         target.applyIrisPreset(s.irisMode);
+        target.setIrisModeForProfile(profile, s.irisMode);
         switch (profile) {
             case ConfigStore.PROFILE_DOLBY_VISION:
                 target.dvLookMode = s.lookMode;
@@ -190,6 +212,10 @@ final class ProfilePresets {
                 target.hdrKneeMode = s.kneeMode;
                 target.hdrHighlightKneePct = s.highlightKneePct;
                 target.hdrManualKneeInputPct = s.manualKneeInputPct;
+                target.hdr10UseNativeDtm = s.hdr10UseNativeDtm;
+                target.hdr10St2084TrackEnabled = s.hdr10St2084TrackEnabled;
+                target.hdr10NativeDtmMidtonePct = s.hdr10NativeDtmMidtonePct;
+                target.hdr10NativeDtmHighlightPct = s.hdr10NativeDtmHighlightPct;
                 break;
             default:
                 target.sdrLookMode = s.lookMode;
@@ -216,9 +242,13 @@ final class ProfilePresets {
         if (name == null) return "Preset name must be 1 to " + PresetBook.MAX_NAME_LENGTH + " characters";
         Slot[] arr = slotsFor(profile);
         int mode = (profile == ConfigStore.PROFILE_SDR) ? src.sdrLutMode : ConfigStore.SDR_LUT_KNEE_COMP;
+        boolean dtm = (profile == ConfigStore.PROFILE_HDR10) && src.hdr10UseNativeDtm;
+        boolean st2084 = (profile == ConfigStore.PROFILE_HDR10) && src.hdr10St2084TrackEnabled;
+        int dMid = (profile == ConfigStore.PROFILE_HDR10) ? src.hdr10NativeDtmMidtonePct : 0;
+        int dHi = (profile == ConfigStore.PROFILE_HDR10) ? src.hdr10NativeDtmHighlightPct : 0;
         arr[slotIdx] = new Slot(name, src.irisMode, src.lookMode(profile), src.toeMode(profile),
                 src.lowEndLutLiftPct(profile), src.kneeMode(profile), src.highlightKneePct(profile),
-                src.manualKneeInputPct(profile), mode);
+                src.manualKneeInputPct(profile), mode, dtm, st2084, dMid, dHi);
         return null;
     }
 
@@ -246,6 +276,12 @@ final class ProfilePresets {
                             : s.highlightKneePct == knee);
             if (profile == ConfigStore.PROFILE_SDR) {
                 match = match && (s.sdrLutMode == cur.sdrLutMode);
+            } else if (profile == ConfigStore.PROFILE_HDR10) {
+                match = match
+                        && (s.hdr10UseNativeDtm == cur.hdr10UseNativeDtm)
+                        && (s.hdr10St2084TrackEnabled == cur.hdr10St2084TrackEnabled)
+                        && (s.hdr10NativeDtmMidtonePct == cur.hdr10NativeDtmMidtonePct)
+                        && (s.hdr10NativeDtmHighlightPct == cur.hdr10NativeDtmHighlightPct);
             }
             if (match) return i;
         }
@@ -254,14 +290,14 @@ final class ProfilePresets {
 
     String toJson() {
         Map<String, Object> m = new LinkedHashMap<>();
-        putArray(m, "hdr", hdr, true);
-        putArray(m, "hdr10p", hdr10p, true);
-        putArray(m, "dv", dv, true);
-        putArray(m, "sdr", sdr, false);
+        putArray(m, "hdr", hdr, ConfigStore.PROFILE_HDR10);
+        putArray(m, "hdr10p", hdr10p, ConfigStore.PROFILE_HDR10_PLUS);
+        putArray(m, "dv", dv, ConfigStore.PROFILE_DOLBY_VISION);
+        putArray(m, "sdr", sdr, ConfigStore.PROFILE_SDR);
         return SettingsCodec.toJson(m);
     }
 
-    private static void putArray(Map<String, Object> m, String pfx, Slot[] arr, boolean isHdr) {
+    private static void putArray(Map<String, Object> m, String pfx, Slot[] arr, int profile) {
         for (int i = 0; i < SLOT_COUNT; i++) {
             Slot s = arr[i];
             String k = pfx + i + "_";
@@ -273,7 +309,14 @@ final class ProfilePresets {
             m.put(k + "km", s.kneeMode);
             m.put(k + "knee", s.highlightKneePct);
             m.put(k + "mk", s.manualKneeInputPct);
-            if (!isHdr) m.put(k + "mode", s.sdrLutMode);
+            if (profile == ConfigStore.PROFILE_SDR) {
+                m.put(k + "mode", s.sdrLutMode);
+            } else if (profile == ConfigStore.PROFILE_HDR10) {
+                m.put(k + "dtm", s.hdr10UseNativeDtm);
+                m.put(k + "st2084", s.hdr10St2084TrackEnabled);
+                m.put(k + "dmid", s.hdr10NativeDtmMidtonePct);
+                m.put(k + "dhi", s.hdr10NativeDtmHighlightPct);
+            }
         }
     }
 
@@ -281,14 +324,14 @@ final class ProfilePresets {
         ProfilePresets out = defaults(fallback);
         Map<String, Object> m = WebControlServer.parseFlatJsonObject(json);
         int defIris = (fallback != null) ? fallback.irisMode : ConfigStore.IRIS_F40;
-        parseArray(m, "hdr", out.hdr, true, defIris);
-        parseArray(m, "hdr10p", out.hdr10p, true, defIris);
-        parseArray(m, "dv", out.dv, true, defIris);
-        parseArray(m, "sdr", out.sdr, false, defIris);
+        parseArray(m, "hdr", out.hdr, ConfigStore.PROFILE_HDR10, defIris);
+        parseArray(m, "hdr10p", out.hdr10p, ConfigStore.PROFILE_HDR10_PLUS, defIris);
+        parseArray(m, "dv", out.dv, ConfigStore.PROFILE_DOLBY_VISION, defIris);
+        parseArray(m, "sdr", out.sdr, ConfigStore.PROFILE_SDR, defIris);
         return out;
     }
 
-    private static void parseArray(Map<String, Object> m, String pfx, Slot[] arr, boolean isHdr, int fallbackIris) {
+    private static void parseArray(Map<String, Object> m, String pfx, Slot[] arr, int profile, int fallbackIris) {
         for (int i = 0; i < SLOT_COUNT; i++) {
             String k = pfx + i + "_";
             Slot d = arr[i];
@@ -305,9 +348,19 @@ final class ProfilePresets {
             int km = intOr(m.get(k + "km"), d.kneeMode);
             int knee = intOr(m.get(k + "knee"), d.highlightKneePct);
             int mk = intOr(m.get(k + "mk"), d.manualKneeInputPct);
-            int mode = isHdr ? ConfigStore.SDR_LUT_KNEE_COMP : intOr(m.get(k + "mode"), d.sdrLutMode);
-            arr[i] = new Slot(name, iris, look, tm, toe, km, knee, mk, mode);
+            int mode = (profile == ConfigStore.PROFILE_SDR) ? intOr(m.get(k + "mode"), d.sdrLutMode) : ConfigStore.SDR_LUT_KNEE_COMP;
+            boolean dtm = (profile == ConfigStore.PROFILE_HDR10) && boolOr(m.get(k + "dtm"), d.hdr10UseNativeDtm);
+            boolean st2084 = (profile == ConfigStore.PROFILE_HDR10) && boolOr(m.get(k + "st2084"), d.hdr10St2084TrackEnabled);
+            int dMid = (profile == ConfigStore.PROFILE_HDR10) ? intOr(m.get(k + "dmid"), d.hdr10NativeDtmMidtonePct) : 0;
+            int dHi = (profile == ConfigStore.PROFILE_HDR10) ? intOr(m.get(k + "dhi"), d.hdr10NativeDtmHighlightPct) : 0;
+            arr[i] = new Slot(name, iris, look, tm, toe, km, knee, mk, mode, dtm, st2084, dMid, dHi);
         }
+    }
+
+    private static boolean boolOr(Object o, boolean fallback) {
+        if (o instanceof Boolean) return (Boolean) o;
+        if (o instanceof Long) return ((Long) o) != 0L;
+        return fallback;
     }
 
     private static int intOr(Object o, int fallback) {
@@ -329,18 +382,18 @@ final class ProfilePresets {
                 .append(",\"dvActive\":").append(dvActive)
                 .append(",\"sdrActive\":").append(sdrActive)
                 .append(",\"hdr\":[");
-        appendApiArray(sb, hdr, true);
+        appendApiArray(sb, hdr, ConfigStore.PROFILE_HDR10);
         sb.append("],\"hdr10p\":[");
-        appendApiArray(sb, hdr10p, true);
+        appendApiArray(sb, hdr10p, ConfigStore.PROFILE_HDR10_PLUS);
         sb.append("],\"dv\":[");
-        appendApiArray(sb, dv, true);
+        appendApiArray(sb, dv, ConfigStore.PROFILE_DOLBY_VISION);
         sb.append("],\"sdr\":[");
-        appendApiArray(sb, sdr, false);
+        appendApiArray(sb, sdr, ConfigStore.PROFILE_SDR);
         sb.append("]}");
         return sb.toString();
     }
 
-    private static void appendApiArray(StringBuilder sb, Slot[] arr, boolean isHdr) {
+    private static void appendApiArray(StringBuilder sb, Slot[] arr, int profile) {
         for (int i = 0; i < SLOT_COUNT; i++) {
             if (i > 0) sb.append(',');
             Slot s = arr[i];
@@ -353,7 +406,14 @@ final class ProfilePresets {
                     .append(",\"kneeMode\":").append(s.kneeMode)
                     .append(",\"highlightKneePct\":").append(s.highlightKneePct)
                     .append(",\"manualKneeInputPct\":").append(s.manualKneeInputPct);
-            if (!isHdr) sb.append(",\"sdrLutMode\":").append(s.sdrLutMode);
+            if (profile == ConfigStore.PROFILE_SDR) {
+                sb.append(",\"sdrLutMode\":").append(s.sdrLutMode);
+            } else if (profile == ConfigStore.PROFILE_HDR10) {
+                sb.append(",\"hdr10UseNativeDtm\":").append(s.hdr10UseNativeDtm)
+                        .append(",\"hdr10St2084TrackEnabled\":").append(s.hdr10St2084TrackEnabled)
+                        .append(",\"hdr10NativeDtmMidtonePct\":").append(s.hdr10NativeDtmMidtonePct)
+                        .append(",\"hdr10NativeDtmHighlightPct\":").append(s.hdr10NativeDtmHighlightPct);
+            }
             sb.append('}');
         }
     }

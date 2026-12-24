@@ -165,6 +165,11 @@ public final class VssLumaCapture implements AutoCloseable {
     private final float[] curBlkB = new float[BLK_COUNT];
     private final float[] prevBlkB = new float[BLK_COUNT];
     private final boolean[] curBlkActive = new boolean[BLK_COUNT];
+    private final DissolveDetector dissolves = new DissolveDetector();
+    private final float[] preCutRgbHist = new float[64];
+    private final float[] preCutLuma16 = new float[16];
+    private final float[] preCutBlkY = new float[BLK_COUNT];
+    private int preCutFramesLeft = 0;
     private final double[] cutScoreRing = new double[CUT_HIST_WIN];
     private final double[] cutScoreSort = new double[CUT_HIST_WIN];
     private int cutScoreCount = 0;
@@ -206,6 +211,8 @@ public final class VssLumaCapture implements AutoCloseable {
 
     public synchronized void clearSceneAnchor() {
         hasAnchor = false;
+        dissolves.reset();
+        preCutFramesLeft = 0;
     }
 
     public synchronized void open() throws IOException {
@@ -645,17 +652,39 @@ public final class VssLumaCapture implements AutoCloseable {
                 }
             }
 
+            boolean isHardCut = false;
+            boolean flashReturn = false;
+            boolean dissolveEnded = false;
             if (hadPrev) {
                 double colorHistDist = computeHistDistance(curRgbHist, prevRgbHist, curLuma16, prevLuma16);
-                double spatialDist = computeSpatialCorrDist(curBlkY, prevBlkY, curBlkActive);
+                double spatialDist = computeShiftTolerantSpatialDist(curBlkY, prevBlkY, curBlkActive);
                 double changedBlkFrac = computeChangedBlockFrac(
                         curBlkR, curBlkG, curBlkB, prevBlkR, prevBlkG, prevBlkB, curBlkActive);
                 double combined = Math.min(1.0, Math.max(0.0,
                         0.45 * spatialDist + 0.35 * colorHistDist + 0.20 * changedBlkFrac));
                 double baseMedian = (cutScoreCount >= 3) ? computeCutScoreMedian() : 0.05;
                 double ratio = combined / Math.max(0.035, baseMedian);
-                boolean isHardCut = (combined >= 0.28 && ratio >= 2.6 && spatialDist >= 0.24)
-                        || (combined >= 0.48 && spatialDist >= 0.36);
+                isHardCut =
+                        (combined >= 0.30 && ratio >= 2.8 && spatialDist >= 0.26 && colorHistDist >= 0.14 && changedBlkFrac >= 0.25)
+                        || (combined >= 0.50 && spatialDist >= 0.38 && colorHistDist >= 0.20);
+
+                if (preCutFramesLeft > 0) {
+                    double retSpatial = computeShiftTolerantSpatialDist(curBlkY, preCutBlkY, curBlkActive);
+                    double retColor = computeHistDistance(curRgbHist, preCutRgbHist, curLuma16, preCutLuma16);
+                    if (retSpatial < 0.22 && retColor < 0.22) {
+                        flashReturn = true;
+                        isHardCut = false;
+                        preCutFramesLeft = 0;
+                    } else {
+                        preCutFramesLeft--;
+                    }
+                }
+                if (isHardCut && preCutFramesLeft == 0) {
+                    System.arraycopy(prevRgbHist, 0, preCutRgbHist, 0, 64);
+                    System.arraycopy(prevLuma16, 0, preCutLuma16, 0, 16);
+                    System.arraycopy(prevBlkY, 0, preCutBlkY, 0, BLK_COUNT);
+                    preCutFramesLeft = 4;
+                }
 
                 out.cutColorHistDist = colorHistDist;
                 out.cutSpatialDist = spatialDist;
@@ -663,6 +692,7 @@ public final class VssLumaCapture implements AutoCloseable {
                 out.cutCombinedScore = combined;
                 out.cutAdaptiveRatio = ratio;
                 out.shotCutDetected = isHardCut;
+                out.flashReturnDetected = flashReturn;
 
                 double ringVal = isHardCut ? Math.min(combined, Math.max(baseMedian * 1.5, 0.12)) : combined;
                 cutScoreRing[cutScorePos] = ringVal;
@@ -677,6 +707,8 @@ public final class VssLumaCapture implements AutoCloseable {
                     out.anchorDissolveScore = 0.0;
                 }
             } else {
+                dissolves.reset();
+                preCutFramesLeft = 0;
                 out.cutColorHistDist = 0.0;
                 out.cutSpatialDist = 0.0;
                 out.cutChangedBlockFrac = 0.0;
@@ -684,7 +716,12 @@ public final class VssLumaCapture implements AutoCloseable {
                 out.cutAdaptiveRatio = 0.0;
                 out.anchorDissolveScore = 0.0;
                 out.shotCutDetected = false;
+                out.flashReturnDetected = false;
             }
+
+            dissolveEnded = dissolves.add(curBlkY, curBlkActive, isHardCut);
+            out.dissolveEnded = dissolveEnded;
+            out.dissolveActive = dissolves.isActive();
 
             System.arraycopy(curRgbHist, 0, prevRgbHist, 0, 64);
             System.arraycopy(curLuma16, 0, prevLuma16, 0, 16);
@@ -692,7 +729,7 @@ public final class VssLumaCapture implements AutoCloseable {
             System.arraycopy(curBlkR, 0, prevBlkR, 0, BLK_COUNT);
             System.arraycopy(curBlkG, 0, prevBlkG, 0, BLK_COUNT);
             System.arraycopy(curBlkB, 0, prevBlkB, 0, BLK_COUNT);
-            if (!hasAnchor) {
+            if (!hasAnchor || ((isHardCut || dissolveEnded) && !flashReturn)) {
                 System.arraycopy(curRgbHist, 0, anchorRgbHist, 0, 64);
                 System.arraycopy(curLuma16, 0, anchorLuma16, 0, 16);
                 System.arraycopy(curBlkY, 0, anchorBlkY, 0, BLK_COUNT);
@@ -1258,6 +1295,92 @@ public final class VssLumaCapture implements AutoCloseable {
         }
         double combined = 0.60 * (0.5 * rgbDiff) + 0.40 * (0.5 * lumaDiff);
         return combined < 0.0 ? 0.0 : (combined > 1.0 ? 1.0 : combined);
+    }
+
+    private static double computeShiftTolerantSpatialDist(float[] a, float[] b, boolean[] active) {
+        double d0 = computeSpatialCorrDist(a, b, active);
+        if (d0 < 0.20) return d0;
+
+        int n0 = 0;
+        double sumA0 = 0.0, sumB0 = 0.0;
+        for (int i = 0; i < BLK_COUNT; i++) {
+            if (!active[i]) continue;
+            sumA0 += a[i];
+            sumB0 += b[i];
+            n0++;
+        }
+        if (n0 < 4) return d0;
+        double meanA0 = sumA0 / n0;
+        double meanB0 = sumB0 / n0;
+        double varA0 = 0.0, varB0 = 0.0;
+        for (int i = 0; i < BLK_COUNT; i++) {
+            if (!active[i]) continue;
+            double da = a[i] - meanA0;
+            double db = b[i] - meanB0;
+            varA0 += da * da;
+            varB0 += db * db;
+        }
+        double stdA0 = Math.sqrt(varA0 / n0);
+        double stdB0 = Math.sqrt(varB0 / n0);
+        if (stdA0 < 2.2 || stdB0 < 2.2) return d0;
+
+        double minDist = d0;
+        for (int dy = -1; dy <= 1; dy++) {
+            for (int dx = -2; dx <= 2; dx++) {
+                if (dx == 0 && dy == 0) continue;
+                int n = 0;
+                double sumA = 0.0, sumB = 0.0;
+                for (int r = 0; r < BLK_ROWS; r++) {
+                    int rb = r + dy;
+                    if (rb < 0 || rb >= BLK_ROWS) continue;
+                    int rowA = r * BLK_COLS;
+                    int rowB = rb * BLK_COLS;
+                    for (int c = 0; c < BLK_COLS; c++) {
+                        int cb = c + dx;
+                        if (cb < 0 || cb >= BLK_COLS) continue;
+                        int idxA = rowA + c;
+                        int idxB = rowB + cb;
+                        if (!active[idxA] || !active[idxB]) continue;
+                        sumA += a[idxA];
+                        sumB += b[idxB];
+                        n++;
+                    }
+                }
+                if (n < 24) continue;
+                double meanA = sumA / n;
+                double meanB = sumB / n;
+                double num = 0.0, varA = 0.0, varB = 0.0;
+                for (int r = 0; r < BLK_ROWS; r++) {
+                    int rb = r + dy;
+                    if (rb < 0 || rb >= BLK_ROWS) continue;
+                    int rowA = r * BLK_COLS;
+                    int rowB = rb * BLK_COLS;
+                    for (int c = 0; c < BLK_COLS; c++) {
+                        int cb = c + dx;
+                        if (cb < 0 || cb >= BLK_COLS) continue;
+                        int idxA = rowA + c;
+                        int idxB = rowB + cb;
+                        if (!active[idxA] || !active[idxB]) continue;
+                        double da = a[idxA] - meanA;
+                        double db = b[idxB] - meanB;
+                        num += da * db;
+                        varA += da * da;
+                        varB += db * db;
+                    }
+                }
+                double stdA = Math.sqrt(varA / n);
+                double stdB = Math.sqrt(varB / n);
+                if (stdA < 2.2 || stdB < 2.2) continue;
+                double corr = num / (Math.sqrt(varA * varB) + 1e-6);
+                if (corr > 1.0) corr = 1.0;
+                if (corr < -1.0) corr = -1.0;
+                double dist = (1.0 - corr) * 0.72;
+                if (dist < 0.0) dist = 0.0;
+                if (dist > 1.0) dist = 1.0;
+                if (dist < minDist) minDist = dist;
+            }
+        }
+        return minDist;
     }
 
     private static double computeSpatialCorrDist(float[] a, float[] b, boolean[] active) {

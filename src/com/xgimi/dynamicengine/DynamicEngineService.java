@@ -7,6 +7,8 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.net.nsd.NsdManager;
+import android.net.nsd.NsdServiceInfo;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -109,6 +111,7 @@ public final class DynamicEngineService extends Service {
         public double nearBlackDetailFrac;
         public double varianceAntiPumpFactor;
         public boolean fastCutActive;
+        public boolean dissolveActive;
         public boolean bypassActive;
         public boolean staticUiHold;
         public int[] lumaHist64 = new int[FrameMetrics.HIST_BINS];
@@ -166,6 +169,10 @@ public final class DynamicEngineService extends Service {
     private VssLumaCapture vssCapture;
     private OverlayController overlay;
     private WebControlServer webServer;
+    private ReleaseUpdater releaseUpdater;
+    private NsdManager nsdManager;
+    private NsdManager.RegistrationListener nsdListener;
+    private volatile int activeSignalProfile = ConfigStore.PROFILE_SDR;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final JointLaserGammaEngine jointEngine = new JointLaserGammaEngine();
     private final FftbEngine fftbEngine = new FftbEngine();
@@ -438,6 +445,11 @@ public final class DynamicEngineService extends Service {
                     || prev.screenSizeInches != next.screenSizeInches
                     || prev.screenGainPct != next.screenGainPct);
             boolean dtmChanged = (prev == null || prev.hdr10UseNativeDtm != next.hdr10UseNativeDtm);
+            int curProf = activeSignalProfile;
+            if (irisChanged && prev != null
+                    && prev.irisModeForProfile(curProf) == next.irisModeForProfile(curProf)) {
+                next.setIrisModeForProfile(curProf, next.irisMode);
+            }
             configStore.save(next);
             activeSettings = next;
             CONFIG_REVISION++;
@@ -471,6 +483,21 @@ public final class DynamicEngineService extends Service {
         @Override
         public void setBypassActive(boolean bypass) {
             setBypassDirect(bypass);
+        }
+
+        @Override
+        public String checkUpdatesJson(boolean forceRefresh) {
+            return releaseUpdater != null ? releaseUpdater.checkUpdatesJson(forceRefresh) : ReleaseUpdater.emptyStatusJson("1.8.0");
+        }
+
+        @Override
+        public String startUpdateActionJson(String action, String tag) {
+            return releaseUpdater != null ? releaseUpdater.handleActionJson(action, tag) : "{\"error\":\"Updates unavailable\"}";
+        }
+
+        @Override
+        public String getUpdateStateJson() {
+            return releaseUpdater != null ? releaseUpdater.getStateJson() : ReleaseUpdater.emptyStatusJson("1.8.0");
         }
     };
 
@@ -518,12 +545,23 @@ public final class DynamicEngineService extends Service {
         sInstance = this;
         configStore = new ConfigStore(this);
         activeSettings = configStore.load();
+        String verName = "1.8.0";
+        try {
+            verName = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Throwable ignored) {}
+        releaseUpdater = new ReleaseUpdater(this, verName);
         ensureNotificationChannel();
         overlay = new OverlayController(this, configStore, new OverlayController.Callback() {
             @Override
             public void onConfigChanged() {
                 ConfigStore.Settings prev = activeSettings;
                 ConfigStore.Settings next = configStore.load();
+                int curProf = activeSignalProfile;
+                if (prev != null && prev.irisMode != next.irisMode
+                        && prev.irisModeForProfile(curProf) == next.irisModeForProfile(curProf)) {
+                    next.setIrisModeForProfile(curProf, next.irisMode);
+                    configStore.save(next);
+                }
                 CONFIG_REVISION++;
                 if (prev != null && prev.irisMode != next.irisMode) {
                     applyHardwareIrisAsync(next.irisMode);
@@ -531,6 +569,9 @@ public final class DynamicEngineService extends Service {
                 if (prev != null && (prev.screenSizeInches != next.screenSizeInches
                         || prev.screenGainPct != next.screenGainPct)) {
                     applyHardwareDolbyTmaxAsync(next.screenSizeInches, next.screenGainPct);
+                }
+                if (prev != null && prev.hdr10UseNativeDtm != next.hdr10UseNativeDtm && !bypassActive) {
+                    applyHardwareHdrDtmAsync(next.hdr10UseNativeDtm);
                 }
                 applyConfigState(next);
             }
@@ -575,6 +616,7 @@ public final class DynamicEngineService extends Service {
                 try {
                     webServer = new WebControlServer(cfg.webUiPort, webBackend);
                     webServer.start();
+                    registerNsdLocked(webServer.getPort());
                     Log.i(TAG, "WebControlServer started on port " + webServer.getPort());
                 } catch (Throwable t) {
                     Log.w(TAG, "Failed to start WebControlServer: " + t.getMessage());
@@ -582,9 +624,41 @@ public final class DynamicEngineService extends Service {
                 }
             }
         } else if (webServer != null) {
+            unregisterNsdLocked();
             webServer.stop();
             webServer = null;
             Log.i(TAG, "WebControlServer stopped");
+        }
+    }
+
+    private void registerNsdLocked(int port) {
+        unregisterNsdLocked();
+        try {
+            NsdManager mgr = (NsdManager) getSystemService(Context.NSD_SERVICE);
+            if (mgr == null) return;
+            NsdServiceInfo info = new NsdServiceInfo();
+            info.setServiceName("XGIMI Titan Noir Dynamic Engine");
+            info.setServiceType("_xgimi-dyn._tcp.");
+            info.setPort(port);
+            NsdManager.RegistrationListener listener = new NsdManager.RegistrationListener() {
+                @Override public void onServiceRegistered(NsdServiceInfo s) {}
+                @Override public void onRegistrationFailed(NsdServiceInfo s, int err) {}
+                @Override public void onServiceUnregistered(NsdServiceInfo s) {}
+                @Override public void onUnregistrationFailed(NsdServiceInfo s, int err) {}
+            };
+            mgr.registerService(info, NsdManager.PROTOCOL_DNS_SD, listener);
+            nsdManager = mgr;
+            nsdListener = listener;
+        } catch (Throwable ignored) {}
+    }
+
+    private void unregisterNsdLocked() {
+        NsdManager mgr = nsdManager;
+        NsdManager.RegistrationListener l = nsdListener;
+        nsdManager = null;
+        nsdListener = null;
+        if (mgr != null && l != null) {
+            try { mgr.unregisterService(l); } catch (Throwable ignored) {}
         }
     }
 
@@ -595,7 +669,15 @@ public final class DynamicEngineService extends Service {
         ConfigStore.Settings loadedStart = configStore.load();
         activeSettings = loadedStart;
         if (prevStart != null && prevStart.irisMode != loadedStart.irisMode) {
+            int curProf = activeSignalProfile;
+            if (prevStart.irisModeForProfile(curProf) == loadedStart.irisModeForProfile(curProf)) {
+                loadedStart.setIrisModeForProfile(curProf, loadedStart.irisMode);
+                configStore.save(loadedStart);
+            }
             applyHardwareIrisAsync(loadedStart.irisMode);
+        }
+        if (prevStart != null && prevStart.hdr10UseNativeDtm != loadedStart.hdr10UseNativeDtm && !bypassActive) {
+            applyHardwareHdrDtmAsync(loadedStart.hdr10UseNativeDtm);
         }
 
         if (ACTION_TOGGLE_PANEL.equals(action)) {
@@ -659,6 +741,7 @@ public final class DynamicEngineService extends Service {
     @Override
     public void onDestroy() {
         sInstance = null;
+        unregisterNsdLocked();
         if (webServer != null) {
             webServer.stop();
             webServer = null;
@@ -933,6 +1016,8 @@ public final class DynamicEngineService extends Service {
         }
 
         int hdrType = bridge.isTvReady() ? bridge.getHdrType() : 0;
+        int prevProfile = ConfigStore.profileForSignal(prevHdr, hdrType);
+        activeSignalProfile = prevProfile;
         int picMode = bridge.isTvReady() ? bridge.getPictureMode() : -1;
         int hwIris = bridge.isTvReady() ? bridge.getIrisLevel() : -1;
         int dvTmaxSize = bridge.isTvReady() ? bridge.getDolbyVisionTmaxSize() : -1;
@@ -1085,6 +1170,23 @@ public final class DynamicEngineService extends Service {
                 hdrDyTone = st.hdrDyTone;
                 cachedHwRgb = st.hwRgb;
                 nativeDbleType = st.dbleType;
+                int curProfile = ConfigStore.profileForSignal(prevHdr, hdrType);
+                activeSignalProfile = curProfile;
+                if (curProfile != prevProfile) {
+                    prevProfile = curProfile;
+                    if (!bypassActive && cfg.autoIrisPerFormat) {
+                        int wantedIris = cfg.irisModeForProfile(curProfile);
+                        if (wantedIris != cfg.irisMode) {
+                            ConfigStore.Settings synced = cfg.copy();
+                            synced.applyIrisPreset(wantedIris);
+                            ConfigStore.applyScreenBaselineBoth(synced, false);
+                            configStore.save(synced);
+                            activeSettings = synced;
+                            CONFIG_REVISION++;
+                            applyHardwareIrisAsync(wantedIris);
+                        }
+                    }
+                }
                 if (st.dvTmaxSize >= 0) dvTmaxSize = st.dvTmaxSize;
                 if (st.dvTmaxGain >= 0) dvTmaxGain = st.dvTmaxGain;
                 if (st.dvPicMode >= 0) dvPicMode = st.dvPicMode;
@@ -1096,6 +1198,7 @@ public final class DynamicEngineService extends Service {
                         if (hwMode >= 0 && hwMode != cfg.irisMode) {
                             ConfigStore.Settings synced = cfg.copy();
                             synced.applyIrisPreset(hwMode);
+                            synced.setIrisModeForProfile(curProfile, hwMode);
                             ConfigStore.applyScreenBaselineBoth(synced, false);
                             configStore.save(synced);
                             activeSettings = synced;
@@ -1417,6 +1520,7 @@ public final class DynamicEngineService extends Service {
             snap.nearBlackDetailFrac = captured ? metrics.nearBlackDetailFrac : 0.0;
             snap.varianceAntiPumpFactor = jointRes != null ? jointRes.varianceAntiPumpFactor : 0.0;
             snap.fastCutActive = jointRes != null && jointRes.fastCutActive;
+            snap.dissolveActive = jointRes != null && jointRes.dissolveActive;
             snap.bypassActive = bypassNow;
             snap.staticUiHold = jointRes != null && jointRes.staticUiHold;
             if (captured) {

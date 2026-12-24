@@ -47,6 +47,9 @@ public final class FrameMetrics {
     public double cutAdaptiveRatio;
     public double anchorDissolveScore;
     public boolean shotCutDetected;
+    public boolean dissolveActive;
+    public boolean dissolveEnded;
+    public boolean flashReturnDetected;
 
     // Unmasked full-frame FFTB metrics
     public int maxRgb;
@@ -93,6 +96,9 @@ public final class FrameMetrics {
         cutAdaptiveRatio = 0.0;
         anchorDissolveScore = 0.0;
         shotCutDetected = false;
+        dissolveActive = false;
+        dissolveEnded = false;
+        flashReturnDetected = false;
         maxRgb = 0;
         pixelsAboveThreshold = 0;
         fastVetoTriggered = false;
@@ -136,6 +142,9 @@ public final class FrameMetrics {
         c.cutAdaptiveRatio = cutAdaptiveRatio;
         c.anchorDissolveScore = anchorDissolveScore;
         c.shotCutDetected = shotCutDetected;
+        c.dissolveActive = dissolveActive;
+        c.dissolveEnded = dissolveEnded;
+        c.flashReturnDetected = flashReturnDetected;
         c.maxRgb = maxRgb;
         c.pixelsAboveThreshold = pixelsAboveThreshold;
         c.fastVetoTriggered = fastVetoTriggered;

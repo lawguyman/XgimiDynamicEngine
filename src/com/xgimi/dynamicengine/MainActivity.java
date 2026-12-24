@@ -68,6 +68,7 @@ public final class MainActivity extends Activity {
     private long lastConfigRev = -1L;
     private boolean lastWebRunning = false;
     private boolean lastHdrActive = false;
+    private int lastHdrType = 0;
 
     private final Runnable uiRefreshTask = new Runnable() {
         @Override
@@ -133,7 +134,7 @@ public final class MainActivity extends Activity {
         LinearLayout titleBox = new LinearLayout(this);
         titleBox.setOrientation(LinearLayout.VERTICAL);
         TextView tvTitle = new TextView(this);
-        tvTitle.setText("XGIMI Dynamic Engine v1.7.0");
+        tvTitle.setText("XGIMI Dynamic Engine v1.8.0");
         tvTitle.setTextColor(Color.parseColor("#F1F5F9"));
         tvTitle.setTextSize(20f);
         tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
@@ -165,9 +166,10 @@ public final class MainActivity extends Activity {
         leftCol.setOrientation(LinearLayout.VERTICAL);
         leftCol.setPadding(0, 0, dp(12), 0);
 
-        leftCol.addView(makeSectionTitle("PRESET (SAVE AND NAME PRESETS IN THE WEB REMOTE)"));
+        leftCol.addView(makeSectionTitle("PRESET (CYCLES SAVED SLOTS + IRIS FOR ACTIVE SIGNAL)"));
         btnPreset = makeButton(v -> {
-            ConfigStore.Settings next = store.applyNextPreset();
+            int prof = ConfigStore.profileForSignal(lastHdrActive, lastHdrType);
+            ConfigStore.Settings next = store.applyNextProfilePreset(prof);
             if (next != null) {
                 settings = next;
                 commitConfig();
@@ -455,7 +457,9 @@ public final class MainActivity extends Activity {
         btnSdrLowEndLift.setText("SDR Low-End LUT Lift: " + ConfigStore.lowEndLutLabel(settings.sdrLowEndLutLiftPct));
 
         btnLaserCurve.setText("Global Laser Curve: " + ConfigStore.laserCurveLabel(settings.laserCurveMode));
-        btnPreset.setText("Preset: " + store.presetLabel(settings) + "  (press for next)");
+        int actProf = ConfigStore.profileForSignal(lastHdrActive, lastHdrType);
+        btnPreset.setText(ConfigStore.profileLabel(actProf) + " Preset: "
+                + store.profilePresetLabel(actProf, settings) + "  (press for next)");
         btnBrightenSpeed.setText("Brighten Speed: " + ConfigStore.transitionSpeedLabel(settings.brightenSpeed));
         btnDimSpeed.setText("Dim Speed: " + ConfigStore.transitionSpeedLabel(settings.dimSpeed));
         btnScatterGuard.setText("ANSI Scatter Guard (Opt): " + (settings.opticalScatterGuardEnabled ? "ON" : "OFF"));
@@ -503,9 +507,13 @@ public final class MainActivity extends Activity {
         boolean hdrNow = s.serviceRunning
                 ? s.isHdr
                 : (idleProbeBridge != null && idleProbeBridge.isTvReady() && idleProbeBridge.isPlayingHdr());
-        if (rev != lastConfigRev || webNow != lastWebRunning || hdrNow != lastHdrActive) {
+        int hdrTypeNow = s.serviceRunning
+                ? s.hdrType
+                : (idleProbeBridge != null && idleProbeBridge.isTvReady() ? idleProbeBridge.getHdrType() : 0);
+        if (rev != lastConfigRev || webNow != lastWebRunning || hdrNow != lastHdrActive || hdrTypeNow != lastHdrType) {
             lastConfigRev = rev;
             lastHdrActive = hdrNow;
+            lastHdrType = hdrTypeNow;
             settings = store.load();
             syncButtonLabels();
         }
@@ -546,7 +554,7 @@ public final class MainActivity extends Activity {
         boolean hkOk = RemoteHotkeyService.isConnected();
         tvTopBadge.setText(String.format(Locale.US,
                 "ACTIVE  |  %s  |  HAL DM:%s LUT:%s  |  %s  |  OV:%s HK:%s",
-                s.isHdr ? "HDR10" : "SDR",
+                XgimiHardwareBridge.hdrTypeLabel(s.hdrType, s.isHdr),
                 s.halDisplayReady ? "OK" : "ERR",
                 s.halLutReady ? "OK" : "ERR",
                 s.vssOpen ? s.vssBackend : "VSS WAIT",
@@ -564,7 +572,8 @@ public final class MainActivity extends Activity {
         String flagsStr = (s.bypassActive ? " [STOCK A/B]" : "")
                 + (s.staticUiHold ? " [STATIC HOLD]" : "")
                 + (s.varianceAntiPumpFactor > 0.35 ? String.format(Locale.US, " [ANTI-PUMP %.0f%%]", s.varianceAntiPumpFactor * 100.0) : "")
-                + (s.fastCutActive ? " [CUT]" : "");
+                + (s.fastCutActive ? " [CUT]" : "")
+                + (s.dissolveActive ? " [DIS]" : "");
         String dtmStr = !s.isHdr ? "SDR" : (s.hdrDyTone == 1 ? "ON" : (s.hdrDyTone == 0 ? "OFF" : "--"));
         String laserLine = s.bypassActive
                 ? String.format(Locale.US, "Native DBLE (Base %d / %d — live FPGA unexposed)",

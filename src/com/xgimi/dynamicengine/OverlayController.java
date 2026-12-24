@@ -210,7 +210,7 @@ public final class OverlayController {
                     if (snap.bypassActive) {
                         hudText.setText(String.format(Locale.US,
                                 "%s | STOCK A/B | APL %.1f%% P99.5 %.0f%% | Laser: Native DBLE (Base %d) | DBLE %s | DTM %s",
-                                snap.isHdr ? "HDR10" : "SDR",
+                                XgimiHardwareBridge.hdrTypeLabel(snap.hdrType, snap.isHdr),
                                 snap.linearAplPct, snap.p995Pct,
                                 snap.ceilingLaser, dbleLbl, dtmLbl));
                     } else {
@@ -218,6 +218,7 @@ public final class OverlayController {
                         if (snap.staticUiHold) flags.append(" [HOLD]");
                         if (snap.varianceAntiPumpFactor > 0.35) flags.append(" [AP]");
                         if (snap.fastCutActive) flags.append(" [CUT]");
+                        if (snap.dissolveActive) flags.append(" [DIS]");
                         if (snap.nativeDbleType == XgimiHardwareBridge.DBLE_TYPE_ON) flags.append(" [DBLE ON]");
                         String toeStr = snap.lowEndLutLiftPct != 0
                                 ? (" Toe " + ConfigStore.lowEndLutLabel(snap.lowEndLutLiftPct)) : "";
@@ -248,13 +249,15 @@ public final class OverlayController {
                                 snap.ceilingLaser, dbleLbl, dtmLbl));
                     } else {
                         panelTele.setText(String.format(Locale.US,
-                                "%s  APL=%.1f%%  P99.5=%.0f%%  PkRGB=%.0f%%  Max=%d\nLaser=%d/%d  LUT=%.2fx  Toe=%s  FFTB=%s%s",
+                                "%s  APL=%.1f%%  P99.5=%.0f%%  PkRGB=%.0f%%  Max=%d\nLaser=%d/%d  LUT=%.2fx  Toe=%s  FFTB=%s%s%s%s",
                                 XgimiHardwareBridge.hdrTypeLabel(snap.hdrType, snap.isHdr),
                                 snap.linearAplPct, snap.p995Pct, snap.p995PeakRgbPct, snap.maxRgb,
                                 snap.appliedLaser, snap.ceilingLaser, snap.linearGain,
                                 ConfigStore.lowEndLutLabel(snap.lowEndLutLiftPct),
                                 snap.fftbState,
-                                snap.staticUiHold ? " [HOLD]" : ""));
+                                snap.staticUiHold ? " [HOLD]" : "",
+                                snap.fastCutActive ? " [CUT]" : "",
+                                snap.dissolveActive ? " [DIS]" : ""));
                     }
                 } else {
                     panelTele.setText("Engine OFF — press [Engine: ON/OFF] to activate");
@@ -455,7 +458,7 @@ public final class OverlayController {
                 refreshPanelLabels();
             });
             pBtnPreset = makePanelBtn(uiCtx, v -> {
-                if (config.applyNextPreset() != null) callback.onConfigChanged();
+                if (config.applyNextProfilePreset(activeProfile()) != null) callback.onConfigChanged();
                 refreshPanelLabels();
             });
             pBtnBrightenSpeed = makePanelBtn(uiCtx, v -> {
@@ -638,7 +641,8 @@ public final class OverlayController {
         pBtnLowEndLift.setText(tag + " Low-End LUT Lift: "
                 + ConfigStore.lowEndLutLabel(cfg.lowEndLutLiftPct(panelTargetHdr)));
         pBtnLaserCurve.setText("Global Laser Curve: " + ConfigStore.laserCurveLabel(cfg.laserCurveMode));
-        pBtnPreset.setText("Preset: " + config.presetLabel(cfg));
+        int actProf = activeProfile();
+        pBtnPreset.setText(ConfigStore.profileLabel(actProf) + " Preset: " + config.profilePresetLabel(actProf, cfg));
         pBtnBrightenSpeed.setText("Brighten Speed: " + ConfigStore.transitionSpeedLabel(cfg.brightenSpeed));
         pBtnDimSpeed.setText("Dim Speed: " + ConfigStore.transitionSpeedLabel(cfg.dimSpeed));
         pBtnScatterGuard.setText("ANSI Scatter Guard: " + (cfg.opticalScatterGuardEnabled ? "ON" : "OFF"));
@@ -655,6 +659,11 @@ public final class OverlayController {
         pBtnBlockDble.setText("Block Native DBLE: " + (cfg.blockNativeDble ? "ON" : "OFF"));
         pBtnBlockDble.setTextColor(Color.parseColor(cfg.blockNativeDble ? "#4ADE80" : "#F1F5F9"));
         pBtnClose.setText("Close Overlay [Back]");
+    }
+
+    private int activeProfile() {
+        DynamicEngineService.TelemetrySnapshot t = DynamicEngineService.TELEMETRY.get();
+        return ConfigStore.profileForSignal(t != null && t.isHdr, t != null ? t.hdrType : 0);
     }
 
     private Button makePanelBtn(Context ctx, View.OnClickListener onClick) {

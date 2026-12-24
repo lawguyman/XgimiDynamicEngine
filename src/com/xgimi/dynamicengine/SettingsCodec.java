@@ -18,7 +18,9 @@ final class SettingsCodec {
             "measuredPeakNits", "laserCurveMode", "rgbTrimMode",
             "lowLaserRedTrimPct", "lowLaserGreenTrimPct", "lowLaserBlueTrimPct",
             "hudEnabled", "blockNativeDble",
-            "opticalScatterGuardEnabled", "irisMode", "nativeContrastRatio", "ansiContrastRatio"));
+            "opticalScatterGuardEnabled", "irisMode", "autoIrisPerFormat",
+            "sdrIrisMode", "hdrIrisMode", "hdr10pIrisMode", "dvIrisMode",
+            "nativeContrastRatio", "ansiContrastRatio"));
 
     private SettingsCodec() {}
 
@@ -90,6 +92,11 @@ final class SettingsCodec {
         m.put("blockNativeDble", s.blockNativeDble);
         m.put("opticalScatterGuardEnabled", s.opticalScatterGuardEnabled);
         m.put("irisMode", s.irisMode);
+        m.put("autoIrisPerFormat", s.autoIrisPerFormat);
+        m.put("sdrIrisMode", s.sdrIrisMode);
+        m.put("hdrIrisMode", s.hdrIrisMode);
+        m.put("hdr10pIrisMode", s.hdr10pIrisMode);
+        m.put("dvIrisMode", s.dvIrisMode);
         m.put("nativeContrastRatio", s.nativeContrastRatio);
         m.put("ansiContrastRatio", s.ansiContrastRatio);
         return m;
@@ -229,7 +236,40 @@ final class SettingsCodec {
             Integer v = asInt(json.get("irisMode"));
             if (v == null) return "Invalid irisMode";
             next.applyIrisPreset(v);
+            Object ap = json.get("activeProfile");
+            if (ap instanceof String) {
+                String p = ((String) ap).trim().toLowerCase(java.util.Locale.US);
+                if ("sdr".equals(p)) next.setIrisModeForProfile(ConfigStore.PROFILE_SDR, next.irisMode);
+                else if ("hdr".equals(p) || "hdr10".equals(p)) next.setIrisModeForProfile(ConfigStore.PROFILE_HDR10, next.irisMode);
+                else if ("hdr10p".equals(p) || "hdr10+".equals(p)) next.setIrisModeForProfile(ConfigStore.PROFILE_HDR10_PLUS, next.irisMode);
+                else if ("dv".equals(p) || "dolby".equals(p)) next.setIrisModeForProfile(ConfigStore.PROFILE_DOLBY_VISION, next.irisMode);
+            }
             screenChanged = true;
+        }
+        if (json.containsKey("autoIrisPerFormat")) {
+            Boolean v = asBool(json.get("autoIrisPerFormat"));
+            if (v == null) return "Invalid autoIrisPerFormat";
+            next.autoIrisPerFormat = v;
+        }
+        if (json.containsKey("sdrIrisMode")) {
+            Integer v = asInt(json.get("sdrIrisMode"));
+            if (v == null) return "Invalid sdrIrisMode";
+            next.setIrisModeForProfile(ConfigStore.PROFILE_SDR, v);
+        }
+        if (json.containsKey("hdrIrisMode")) {
+            Integer v = asInt(json.get("hdrIrisMode"));
+            if (v == null) return "Invalid hdrIrisMode";
+            next.setIrisModeForProfile(ConfigStore.PROFILE_HDR10, v);
+        }
+        if (json.containsKey("hdr10pIrisMode")) {
+            Integer v = asInt(json.get("hdr10pIrisMode"));
+            if (v == null) return "Invalid hdr10pIrisMode";
+            next.setIrisModeForProfile(ConfigStore.PROFILE_HDR10_PLUS, v);
+        }
+        if (json.containsKey("dvIrisMode")) {
+            Integer v = asInt(json.get("dvIrisMode"));
+            if (v == null) return "Invalid dvIrisMode";
+            next.setIrisModeForProfile(ConfigStore.PROFILE_DOLBY_VISION, v);
         }
         // Recalculate photometric baseline first so any explicit manual overrides in the same patch win
         if (screenChanged && !json.containsKey("hdrDimmingFloor")

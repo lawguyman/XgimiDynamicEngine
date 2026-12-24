@@ -45,11 +45,17 @@ public final class WebControlServer {
         default ProfilePresets getProfilePresets() { return ProfilePresets.defaults(getSettings()); }
         default void updateProfilePresets(ProfilePresets presets) {}
         default boolean setDolbyVisionPicMode(int mode) { return false; }
+        default String checkUpdatesJson(boolean forceRefresh) { return ReleaseUpdater.emptyStatusJson("1.8.0"); }
+        default String startUpdateActionJson(String action, String tag) { return "{\"error\":\"Updates unavailable\"}"; }
+        default String getUpdateStateJson() { return ReleaseUpdater.emptyStatusJson("1.8.0"); }
     }
 
     private static final String COOKIE_NAME = "XGIMI_SID";
     private static final int MAX_SESSIONS = 16;
     private static final long SESSION_TTL_MS = 24L * 60L * 60L * 1000L;
+    private static final ThreadLocal<String> CURRENT_ORIGIN = new ThreadLocal<>();
+    private static final String PWA_MANIFEST = "{\"name\":\"XGIMI Titan Noir Dynamic Engine\",\"short_name\":\"Titan Noir\",\"start_url\":\"/\",\"display\":\"standalone\",\"background_color\":\"#080B10\",\"theme_color\":\"#080B10\",\"icons\":[{\"src\":\"/icon.svg\",\"sizes\":\"any\",\"type\":\"image/svg+xml\"}]}";
+    private static final String PWA_ICON_SVG = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 128 128\"><rect width=\"128\" height=\"128\" rx=\"28\" fill=\"#080B10\"/><circle cx=\"64\" cy=\"64\" r=\"40\" fill=\"none\" stroke=\"#25D3B6\" stroke-width=\"8\"/><circle cx=\"64\" cy=\"64\" r=\"16\" fill=\"#25D3B6\"/></svg>";
     private static final int MAX_BAD_ATTEMPTS = 5;
     private static final long LOCKOUT_MS = 60_000L;
     private static final int MAX_REQUEST_BYTES = 16 * 1024;
@@ -179,6 +185,8 @@ public final class WebControlServer {
 
             int contentLength = 0;
             String cookieHeader = null;
+            String authHeader = null;
+            String originHeader = null;
             int headerCount = 0;
             while (true) {
                 String line = readLineAscii(in, MAX_HEADER_LINE_BYTES);
@@ -201,10 +209,23 @@ public final class WebControlServer {
                     }
                 } else if ("cookie".equals(name)) {
                     cookieHeader = val;
+                } else if ("authorization".equals(name)) {
+                    authHeader = val;
+                } else if ("origin".equals(name)) {
+                    originHeader = val;
                 }
             }
+            CURRENT_ORIGIN.set(originHeader);
 
-            int maxBody = ("/api/backup".equals(path) && isAuthorized(extractCookie(cookieHeader, COOKIE_NAME)))
+            if ("OPTIONS".equals(method)) {
+                sendResponse(out, 204, "text/plain; charset=utf-8", new byte[0], null);
+                return;
+            }
+
+            String sid = extractBearerToken(authHeader);
+            if (sid == null) sid = extractCookie(cookieHeader, COOKIE_NAME);
+
+            int maxBody = ("/api/backup".equals(path) && isAuthorized(sid))
                     ? MAX_BACKUP_BYTES : MAX_REQUEST_BYTES;
             if (contentLength < 0 || contentLength > maxBody) {
                 sendJson(out, 413, "{\"error\":\"Payload too large\"}", null);
@@ -223,16 +244,31 @@ public final class WebControlServer {
                 body = new String(buf, 0, read, StandardCharsets.UTF_8);
             }
 
-            String sid = extractCookie(cookieHeader, COOKIE_NAME);
-
             if ("GET".equals(method) && "/".equals(path)) {
                 sendHtml(out, 200, HTML_PAGE);
+                return;
+            }
+            if ("GET".equals(method) && "/manifest.webmanifest".equals(path)) {
+                sendResponse(out, 200, "application/manifest+json; charset=utf-8",
+                        PWA_MANIFEST.getBytes(StandardCharsets.UTF_8), null);
+                return;
+            }
+            if ("GET".equals(method) && "/icon.svg".equals(path)) {
+                sendResponse(out, 200, "image/svg+xml; charset=utf-8",
+                        PWA_ICON_SVG.getBytes(StandardCharsets.UTF_8), null);
+                return;
+            }
+            if ("GET".equals(method) && "/api/discover".equals(path)) {
+                sendJson(out, 200,
+                        "{\"app\":\"XgimiDynamicEngine\",\"device\":\"XGIMI Titan Noir\",\"version\":\"1.8.0\",\"port\":"
+                                + getPort() + ",\"pinRequired\":" + isPinRequired() + "}",
+                        null);
                 return;
             }
             if ("GET".equals(method) && "/api/auth".equals(path)) {
                 boolean pinOn = isPinRequired();
                 boolean authed = !pinOn || isSessionValid(sid);
-                sendJson(out, 200, "{\"authenticated\":" + authed + ",\"pinEnabled\":" + pinOn + ",\"version\":\"1.7.0\"}", null);
+                sendJson(out, 200, "{\"authenticated\":" + authed + ",\"pinEnabled\":" + pinOn + ",\"version\":\"1.8.0\"}", null);
                 return;
             }
             if ("POST".equals(method) && "/api/login".equals(path)) {
@@ -286,6 +322,33 @@ public final class WebControlServer {
                 handleDolbyMode(out, body);
                 return;
             }
+            if ("GET".equals(method) && "/api/updates".equals(path)) {
+                if (!isAuthorized(sid)) {
+                    sendJson(out, 401, "{\"error\":\"Unauthorized\"}", null);
+                    return;
+                }
+                boolean refresh = rawPath.contains("refresh=1");
+                sendJson(out, 200,
+                        refresh ? backend.checkUpdatesJson(true) : backend.getUpdateStateJson(),
+                        null);
+                return;
+            }
+            if ("POST".equals(method) && "/api/updates".equals(path)) {
+                if (!isAuthorized(sid)) {
+                    sendJson(out, 401, "{\"error\":\"Unauthorized\"}", null);
+                    return;
+                }
+                try {
+                    Map<String, Object> json = parseFlatJsonObject(body);
+                    String action = (json.get("action") instanceof String) ? ((String) json.get("action")).trim() : "";
+                    String tag = (json.get("tag") instanceof String) ? ((String) json.get("tag")).trim() : null;
+                    if (action.isEmpty()) throw new IllegalArgumentException("Missing action");
+                    sendJson(out, 200, backend.startUpdateActionJson(action, tag), null);
+                } catch (IllegalArgumentException e) {
+                    sendJson(out, 400, "{\"error\":\"" + jsonEscape(e.getMessage()) + "\"}", null);
+                }
+                return;
+            }
             if ("POST".equals(method) && "/api/reset".equals(path)) {
                 if (!isAuthorized(sid)) {
                     sendJson(out, 401, "{\"error\":\"Unauthorized\"}", null);
@@ -316,6 +379,8 @@ public final class WebControlServer {
             sendJson(out, 404, "{\"error\":\"Not found\"}", null);
         } catch (Exception ignored) {
             // Client dropped or timed out cleanly
+        } finally {
+            CURRENT_ORIGIN.remove();
         }
     }
 
@@ -374,7 +439,7 @@ public final class WebControlServer {
 
         String token = createSession(now);
         String setCookie = COOKIE_NAME + "=" + token + "; Path=/; HttpOnly; SameSite=Strict; Max-Age=86400";
-        sendJson(out, 200, "{\"authenticated\":true,\"pinEnabled\":true}", setCookie);
+        sendJson(out, 200, "{\"authenticated\":true,\"pinEnabled\":true,\"token\":\"" + jsonEscape(token) + "\"}", setCookie);
     }
 
     private void handleUpdatePin(OutputStream out, String body) throws IOException {
@@ -640,6 +705,16 @@ public final class WebControlServer {
         return "unknown";
     }
 
+    private static String extractBearerToken(String authHeader) {
+        if (authHeader == null) return null;
+        String trimmed = authHeader.trim();
+        if (trimmed.length() > 7 && trimmed.substring(0, 7).equalsIgnoreCase("Bearer ")) {
+            String tok = trimmed.substring(7).trim();
+            return tok.isEmpty() ? null : tok;
+        }
+        return null;
+    }
+
     private static String extractCookie(String cookieHeader, String name) {
         if (cookieHeader == null || cookieHeader.isEmpty()) return null;
         String[] parts = cookieHeader.split(";");
@@ -685,6 +760,7 @@ public final class WebControlServer {
         String reason;
         switch (code) {
             case 200: reason = "OK"; break;
+            case 204: reason = "No Content"; break;
             case 400: reason = "Bad Request"; break;
             case 401: reason = "Unauthorized"; break;
             case 404: reason = "Not Found"; break;
@@ -692,20 +768,33 @@ public final class WebControlServer {
             case 429: reason = "Too Many Requests"; break;
             default: reason = "Internal Server Error"; break;
         }
+        String origin = CURRENT_ORIGIN.get();
         StringBuilder hdr = new StringBuilder();
         hdr.append("HTTP/1.1 ").append(code).append(' ').append(reason).append("\r\n");
-        hdr.append("Content-Type: ").append(contentType).append("\r\n");
-        hdr.append("Content-Length: ").append(body.length).append("\r\n");
+        if (code != 204) {
+            hdr.append("Content-Type: ").append(contentType).append("\r\n");
+            hdr.append("Content-Length: ").append(body.length).append("\r\n");
+        }
         hdr.append("X-Content-Type-Options: nosniff\r\n");
         hdr.append("X-Frame-Options: DENY\r\n");
         hdr.append("Referrer-Policy: no-referrer\r\n");
         hdr.append("Cache-Control: no-store\r\n");
+        if (origin != null && !origin.isEmpty()) {
+            hdr.append("Access-Control-Allow-Origin: ").append(origin.replaceAll("[\\r\\n]", "")).append("\r\n");
+            hdr.append("Access-Control-Allow-Credentials: true\r\n");
+            hdr.append("Vary: Origin\r\n");
+        } else {
+            hdr.append("Access-Control-Allow-Origin: *\r\n");
+        }
+        hdr.append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n");
+        hdr.append("Access-Control-Allow-Headers: Content-Type, Authorization\r\n");
+        hdr.append("Access-Control-Max-Age: 86400\r\n");
         if (setCookie != null && !setCookie.isEmpty()) {
             hdr.append("Set-Cookie: ").append(setCookie).append("\r\n");
         }
         hdr.append("Connection: close\r\n\r\n");
         out.write(hdr.toString().getBytes(StandardCharsets.US_ASCII));
-        out.write(body);
+        if (body.length > 0) out.write(body);
         out.flush();
     }
 
@@ -771,6 +860,7 @@ public final class WebControlServer {
         sb.append(",\"nbFrac\":").append(String.format(Locale.US, "%.3f", t.nearBlackDetailFrac));
         sb.append(",\"antiPump\":").append(String.format(Locale.US, "%.2f", t.varianceAntiPumpFactor));
         sb.append(",\"cut\":").append(t.fastCutActive);
+        sb.append(",\"dissolveActive\":").append(t.dissolveActive);
         sb.append(",\"bypass\":").append(t.bypassActive);
         sb.append(",\"staticHold\":").append(t.staticUiHold);
         sb.append(",\"loopMs\":").append(String.format(Locale.US, "%.1f", t.loopLatencyMs));
@@ -818,7 +908,7 @@ public final class WebControlServer {
         if (s == null) s = new ConfigStore.Settings();
         if (t == null) t = new DynamicEngineService.TelemetrySnapshot();
         StringBuilder sb = new StringBuilder(5600);
-        sb.append("{\"version\":\"1.7.0\",\"bypass\":").append(bypassActive).append(",\"settings\":{");
+        sb.append("{\"version\":\"1.8.0\",\"bypass\":").append(bypassActive).append(",\"settings\":{");
         sb.append("\"enabled\":").append(s.enabled);
         sb.append(",\"bypass\":").append(bypassActive);
         sb.append(",\"webUiPinEnabled\":").append(s.isWebPinActive());
@@ -885,6 +975,11 @@ public final class WebControlServer {
         sb.append(",\"blockNativeDble\":").append(s.blockNativeDble);
         sb.append(",\"opticalScatterGuardEnabled\":").append(s.opticalScatterGuardEnabled);
         sb.append(",\"irisMode\":").append(s.irisMode);
+        sb.append(",\"autoIrisPerFormat\":").append(s.autoIrisPerFormat);
+        sb.append(",\"sdrIrisMode\":").append(s.sdrIrisMode);
+        sb.append(",\"hdrIrisMode\":").append(s.hdrIrisMode);
+        sb.append(",\"hdr10pIrisMode\":").append(s.hdr10pIrisMode);
+        sb.append(",\"dvIrisMode\":").append(s.dvIrisMode);
         sb.append(",\"nativeContrastRatio\":").append(s.nativeContrastRatio);
         sb.append(",\"ansiContrastRatio\":").append(s.ansiContrastRatio);
         sb.append(",\"webUiEnabled\":").append(s.webUiEnabled);
@@ -1072,11 +1167,29 @@ public final class WebControlServer {
             "<head>\n" +
             "<meta charset=\"utf-8\">\n" +
             "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no\">\n" +
+            "<meta name=\"theme-color\" content=\"#080B10\">\n" +
+            "<meta name=\"apple-mobile-web-app-capable\" content=\"yes\">\n" +
+            "<meta name=\"mobile-web-app-capable\" content=\"yes\">\n" +
+            "<meta name=\"apple-mobile-web-app-status-bar-style\" content=\"black-translucent\">\n" +
+            "<link rel=\"manifest\" href=\"/manifest.webmanifest\">\n" +
+            "<link rel=\"icon\" href=\"/icon.svg\" type=\"image/svg+xml\">\n" +
+            "<link rel=\"apple-touch-icon\" href=\"/icon.svg\">\n" +
             "<title>XGIMI Titan Noir Dynamic Engine &amp; Live Histogram</title>\n" +
             "<style>\n" +
             ":root{--bg:#080B10;--card:#111722;--card2:#0D131D;--border:#212C3D;--acc:#25D3B6;--cyan:#38BDF8;--amber:#FBBF24;--violet:#A78BFA;--text:#E6EDF5;--muted:#8899AB;--bad:#F87171;}\n" +
             "*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;}\n" +
             "body{margin:0;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;padding:12px;}\n" +
+            "body.has-sticky{padding-bottom:74px;}\n" +
+            ".sticky-bar{position:fixed;left:0;right:0;bottom:0;z-index:50;background:rgba(10,14,22,0.92);backdrop-filter:blur(10px);border-top:1px solid var(--border);padding:8px 12px;}\n" +
+            ".sticky-in{max-width:740px;margin:0 auto;display:flex;align-items:center;justify-content:space-between;gap:8px;}\n" +
+            ".sb-info{display:flex;align-items:center;gap:10px;min-width:0;font-size:12.5px;font-weight:700;font-variant-numeric:tabular-nums;}\n" +
+            ".sb-sig{color:var(--cyan);white-space:nowrap;}\n" +
+            ".sb-laser{color:var(--acc);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}\n" +
+            ".sticky-bar button{flex:0 0 auto;padding:7px 12px;font-size:12px;min-width:92px;}\n" +
+            ".pin-compact{padding:9px 12px;}\n" +
+            ".pin-compact-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;}\n" +
+            ".pin-compact-btns{display:flex;align-items:center;gap:6px;flex:0 0 auto;}\n" +
+            ".pin-compact-btns button{padding:6px 10px;font-size:12px;min-width:0;}\n" +
             ".wrap{max-width:740px;margin:0 auto;}\n" +
             ".hdr{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;gap:8px;}\n" +
             ".title{font-size:18px;font-weight:700;color:var(--acc);}\n" +
@@ -1152,7 +1265,7 @@ public final class WebControlServer {
             "<body>\n" +
             "<div class=\"wrap\">\n" +
             "  <div class=\"hdr\">\n" +
-            "    <div><div class=\"title\">XGIMI Titan Noir Dynamic Engine</div><div class=\"sub\">v1.7.0 &bull; Screen-Calibrated HDR10 / SDR Remote</div></div>\n" +
+            "    <div><div class=\"title\">XGIMI Titan Noir Dynamic Engine</div><div class=\"sub\">v1.8.0 &bull; Screen-Calibrated HDR10 / SDR Remote</div></div>\n" +
             "    <button id=\"btnLogout\" class=\"hidden\" style=\"flex:0 0 auto;padding:7px 12px;font-size:12px;\">Lock</button>\n" +
             "  </div>\n" +
             "";
@@ -1186,18 +1299,20 @@ public final class WebControlServer {
             "        <div id=\"resetMsg\" class=\"hint\" style=\"margin-bottom:0;\"><b>TV Top HUD</b> shows or hides the live status bar on the projector screen. <b>Reset to Default</b> restores all picture, screen, iris, and dimming settings to factory defaults (keeps your PIN and saved presets).</div>\n" +
             "      </div>\n" +
             "    </div>\n" +
-            "    <div id=\"pinCard\" class=\"card\">\n" +
-            "      <div class=\"label\" style=\"margin-bottom:6px;\">Web Remote PIN Lock <span class=\"tier t-gen\">General</span></div>\n" +
-            "      <div class=\"row\">\n" +
-            "        <button id=\"btnPinToggle\" onclick=\"onPinToggleClick()\">PIN Lock: OFF (Add PIN)</button>\n" +
-            "        <button id=\"btnChangePin\" class=\"hidden\" onclick=\"togglePinInput(true)\">Change PIN</button>\n" +
+            "    <div id=\"pinCard\" class=\"card pin-compact\">\n" +
+            "      <div class=\"pin-compact-row\">\n" +
+            "        <span class=\"label\" style=\"margin:0;\">Web Remote PIN Lock <span class=\"tier t-gen\">General</span></span>\n" +
+            "        <div class=\"pin-compact-btns\">\n" +
+            "          <button id=\"btnPinToggle\" onclick=\"onPinToggleClick()\">PIN: OFF (Add)</button>\n" +
+            "          <button id=\"btnChangePin\" class=\"hidden\" onclick=\"togglePinInput(true)\">Change PIN</button>\n" +
+            "        </div>\n" +
             "      </div>\n" +
-            "      <div id=\"pinSetupRow\" class=\"row hidden\" style=\"margin-top:6px;\">\n" +
+            "      <div id=\"pinSetupRow\" class=\"row hidden\" style=\"margin-top:8px;\">\n" +
             "        <input id=\"newPinInput\" class=\"txt-box\" type=\"password\" inputmode=\"numeric\" pattern=\"[0-9]*\" maxlength=\"8\" placeholder=\"Choose 4&ndash;8 digit PIN\" style=\"flex:2 1 150px;min-width:0;\">\n" +
             "        <button id=\"btnSavePin\" class=\"primary\" style=\"flex:1 1 100px;\" onclick=\"saveCustomPin()\">Set PIN</button>\n" +
             "        <button style=\"flex:0 0 auto;\" onclick=\"togglePinInput(false)\">Cancel</button>\n" +
             "      </div>\n" +
-            "      <div id=\"pinMsg\" class=\"sub\" style=\"margin-top:4px;\">No PIN required by default. Enable to lock this Web Remote with your own 4&ndash;8 digit PIN.</div>\n" +
+            "      <div id=\"pinMsg\" class=\"sub hidden\" style=\"margin-top:6px;\">No PIN required by default. Enable to lock this Web Remote with your own 4&ndash;8 digit PIN.</div>\n" +
             "    </div>\n" +
             "    <div id=\"setupCard\" class=\"card\" style=\"padding:12px;\">\n" +
             "      <div class=\"tab-grp\">Setup &amp; Tools</div>\n" +
@@ -1212,46 +1327,12 @@ public final class WebControlServer {
     private static final String HTML_SETUP_PANES =
             "    <div id=\"globalPane\">\n" +
             "      <div class=\"card\">\n" +
-            "        <div class=\"label\">Screen Size, Gain &amp; Iris Baseline <span class=\"tier t-gen\">General</span></div>\n" +
-            "        <div class=\"hint\" style=\"margin-top:0;\">Enter your screen size, gain, and projector iris setting. All HDR10, HDR10+, Dolby Vision &amp; SDR dynamic levels scale automatically to your real brightness.</div>\n" +
-            "        <div class=\"label\" style=\"margin-top:8px;margin-bottom:2px;\">Screen Size (16:9 Diagonal)</div>\n" +
-            "        <div class=\"sld-row\">\n" +
-            "          <span class=\"sub\">100&Prime;</span>\n" +
-            "          <input id=\"screenSizeSlider\" type=\"range\" min=\"100\" max=\"200\" step=\"5\" value=\"120\">\n" +
-            "          <span class=\"sub\">200&Prime;</span>\n" +
-            "          <span id=\"lblScreenSize\" class=\"sld-val\">120&Prime;</span>\n" +
+            "        <div class=\"label\">Brightness Baseline &amp; Auto-Iris <span class=\"tier t-gen\">General</span><span id=\"lblHwIris\" style=\"float:right;color:var(--acc);text-transform:none;letter-spacing:0;\"></span></div>\n" +
+            "        <div class=\"row\" style=\"margin-bottom:6px;\">\n" +
+            "          <button id=\"btnAutoIris\" data-k=\"autoIrisPerFormat\">Auto-Iris per Format: OFF</button>\n" +
             "        </div>\n" +
-            "        <div class=\"row\" style=\"margin-bottom:8px;\">\n" +
-            "          <button data-set=\"screenSizeInches\" data-val=\"100\">100&Prime;</button>\n" +
-            "          <button data-set=\"screenSizeInches\" data-val=\"120\">120&Prime;</button>\n" +
-            "          <button data-set=\"screenSizeInches\" data-val=\"135\">135&Prime;</button>\n" +
-            "          <button data-set=\"screenSizeInches\" data-val=\"150\">150&Prime;</button>\n" +
-            "          <button data-set=\"screenSizeInches\" data-val=\"180\">180&Prime;</button>\n" +
-            "          <button data-set=\"screenSizeInches\" data-val=\"200\">200&Prime;</button>\n" +
-            "        </div>\n" +
-            "        <div class=\"label\" style=\"margin-bottom:2px;\">Screen Gain</div>\n" +
-            "        <div class=\"sld-row\">\n" +
-            "          <span class=\"sub\">0.60</span>\n" +
-            "          <input id=\"screenGainSlider\" type=\"range\" min=\"60\" max=\"150\" step=\"5\" value=\"100\">\n" +
-            "          <span class=\"sub\">1.50</span>\n" +
-            "          <span id=\"lblScreenGain\" class=\"sld-val\">1.00</span>\n" +
-            "        </div>\n" +
-            "        <div class=\"row\" style=\"margin-bottom:8px;\">\n" +
-            "          <button data-set=\"screenGainPct\" data-val=\"60\">0.6</button>\n" +
-            "          <button data-set=\"screenGainPct\" data-val=\"80\">0.8</button>\n" +
-            "          <button data-set=\"screenGainPct\" data-val=\"100\">1.0</button>\n" +
-            "          <button data-set=\"screenGainPct\" data-val=\"110\">1.1</button>\n" +
-            "          <button data-set=\"screenGainPct\" data-val=\"130\">1.3</button>\n" +
-            "        </div>\n" +
-            "        <div class=\"label\" style=\"margin-bottom:6px;\">Projector Iris Setting (Controls Physical Iris)<span id=\"lblHwIris\" style=\"float:right;color:var(--acc);text-transform:none;letter-spacing:0;\"></span></div>\n" +
-            "        <div class=\"iris-grid\">\n" +
-            "          <button data-set=\"irisMode\" data-val=\"0\">f/2.0<br><span class=\"sub\">3,481 lm</span></button>\n" +
-            "          <button data-set=\"irisMode\" data-val=\"1\">f/3.0<br><span class=\"sub\">3,008 lm</span></button>\n" +
-            "          <button data-set=\"irisMode\" data-val=\"5\">Dynamic Iris<br><span class=\"sub\">2,900 lm</span></button>\n" +
-            "          <button data-set=\"irisMode\" data-val=\"2\">f/4.0<br><span class=\"sub\">2,620 lm</span></button>\n" +
-            "          <button data-set=\"irisMode\" data-val=\"3\">f/5.5<br><span class=\"sub\">1,830 lm</span></button>\n" +
-            "          <button data-set=\"irisMode\" data-val=\"4\">f/7.0<br><span class=\"sub\">811 lm</span></button>\n" +
-            "        </div>\n" +
+            "        <div id=\"lblAutoIrisMap\" class=\"sub\" style=\"color:var(--cyan);margin-bottom:4px;\">SDR: f/4.0 &bull; HDR10: f/4.0 &bull; HDR10+: f/4.0 &bull; DV: f/4.0</div>\n" +
+            "        <div class=\"hint\" style=\"margin-top:0;\">When ON, changing the iris inside a Picture Profile (or loading a preset) saves that F-stop for that signal format and automatically moves the physical iris when input switches. Adjust your F-stop directly under <b>Picture Profiles</b> below.</div>\n" +
             "        <div class=\"calc-box\">\n" +
             "          <div id=\"lblBaselinePeak\" class=\"calc-main\">Est. Peak: -- nits (-- fL)</div>\n" +
             "          <div id=\"lblBaselineCalc\" class=\"calc-sub\">--</div>\n" +
@@ -1330,17 +1411,18 @@ public final class WebControlServer {
             "          <div class=\"gloss-sec\">General Setup</div>\n" +
             "          <div class=\"gloss-item\"><div class=\"gloss-head\">Engine ON / OFF <span class=\"tier t-gen\">General</span></div><div class=\"gloss-desc\">Master switch for real-time dynamic laser dimming and gamma compensation.</div><div class=\"gloss-tip\">When OFF, the projector returns to normal factory laser level and a flat LUT while keeping this Web Remote reachable.</div></div>\n" +
             "          <div class=\"gloss-item\"><div class=\"gloss-head\">A/B Compare: App vs Stock (DBLE &amp; Dynamic Tone Mapping) <span class=\"tier t-gen\">General</span></div><div class=\"gloss-desc\">One-tap visual comparison between this app and the projector&rsquo;s built-in dynamic processing.</div><div class=\"gloss-tip\"><b>App:</b> Engine active, native DBLE &amp; Dynamic Tone Mapping OFF. <b>Stock:</b> Engine paused, native DBLE &amp; Dynamic Tone Mapping ON. Note: Stock DBLE runs inside the FPGA, so Android cannot display Stock&rsquo;s live dimmed laser number.</div></div>\n" +
-            "          <div class=\"gloss-item\"><div class=\"gloss-head\">Screen Size (100&Prime;&ndash;200&Prime;) &amp; Screen Gain (0.60&ndash;1.50) <span class=\"tier t-gen\">General</span></div><div class=\"gloss-desc\">Defines your real screen area and reflectivity so the app calculates your true peak brightness in nits and foot-Lamberts (fL), and auto-syncs straight into Dolby Vision&rsquo;s DM4 tone mapper.</div><div class=\"gloss-tip\">Bigger or lower-gain screens get gentler dimming and a higher knee; smaller or higher-gain screens get deeper dimming for OLED-like blacks.</div></div>\n" +
+            "          <div class=\"gloss-item\"><div class=\"gloss-head\">Screen Size (100&Prime;&ndash;200&Prime;) &amp; Screen Gain (0.60&ndash;1.50) <span class=\"tier t-adv\">Advanced</span></div><div class=\"gloss-desc\">Located under <b>Advanced &amp; Diagnostics</b>. Defines your real screen area and reflectivity so the app calculates your true peak brightness in nits and foot-Lamberts (fL), and auto-syncs straight into Dolby Vision&rsquo;s DM4 tone mapper.</div><div class=\"gloss-tip\">Bigger or lower-gain screens get gentler dimming and a higher knee; smaller or higher-gain screens get deeper dimming for OLED-like blacks.</div></div>\n" +
             "          <div class=\"gloss-item\"><div class=\"gloss-head\">Dolby Vision &amp; HDR10+ Support <span class=\"tier t-gen\">General</span></div><div class=\"gloss-desc\">Dedicated <b>HDR10+</b> and <b>Dolby Vision</b> tabs keep every format&rsquo;s Look, Toe, Knee, and 3 Preset slots completely independent from HDR10 and SDR.</div><div class=\"gloss-tip\">Dolby Vision DM4 screen size &amp; gain auto-sync from <b>General</b>, and the <b>Dolby Vision Picture Mode</b> switcher (Bright / Dark Soft / Custom) lives right at the top of the <b>Dolby Vision</b> tab.</div></div>\n" +
             "          <div class=\"gloss-item\"><div class=\"gloss-head\">HDR10 Tone Mapping (Engine DTM vs XGIMI Native DTM) &amp; ST.2084 Track <span class=\"tier t-gen\">HDR10</span></div><div class=\"gloss-desc\">Choose between <b>Engine DTM</b> (native DTM OFF; our app handles laser dimming and highlight shoulder downstream) or <b>XGIMI Native DTM</b> (turns the projector&rsquo;s upstream DTM ON to recover 717&ndash;4,000+ nit highlights while using a gentler adaptive knee downstream).</div><div class=\"gloss-tip\">With Engine DTM selected, <b>ST.2084 Track (0&ndash;717n)</b> inverts the H0063 static curve from <code>HDR.ini</code> so 0&ndash;717 nits track true ST.2084 PQ. With XGIMI Native DTM selected, use <b>Midtone Anchor</b> (pull down DTM&rsquo;s lifted midtones) and <b>Highlight Roll-off</b> (softer vs. punchier 51%&ndash;100% shoulder) to dial in the picture.</div></div>\n" +
             "          <div class=\"gloss-item\"><div class=\"gloss-head\">Projector Iris Setting (Controls Physical Iris) <span class=\"tier t-gen\">General</span></div><div class=\"gloss-desc\">Directly moves the Titan Noir&rsquo;s motorized iris and recalculates your brightness baseline automatically: <b>f/2.0</b> (3,481 lm), <b>f/3.0</b> (3,008 lm), <b>Dynamic Iris</b> (2,900 lm), <b>f/4.0</b> (2,620 lm), <b>f/5.5</b> (1,830 lm), <b>f/7.0</b> (811 lm).</div><div class=\"gloss-tip\">Also auto-syncs if you change the iris in the projector&rsquo;s own Settings menu. Dynamic Iris coordinates a safer floor (&ge;45) and max gain (&le;4.5x).</div></div>\n" +
+            "          <div class=\"gloss-item\"><div class=\"gloss-head\">Auto-Iris per Format <span class=\"tier t-gen\">General</span></div><div class=\"gloss-desc\">Remembers a separate preferred iris F-stop for SDR, HDR10, HDR10+, and Dolby Vision and moves the motorized iris automatically whenever the input signal format switches.</div><div class=\"gloss-tip\">Great for running a brighter iris (e.g. f/3.0) for SDR TV/sports and a deeper iris (e.g. f/5.5) for HDR10/Dolby Vision movies.</div></div>\n" +
             "          <div class=\"gloss-item\"><div class=\"gloss-head\">Fade-to-Black (FFTB) &amp; Fade Time <span class=\"tier t-gen\">General</span></div><div class=\"gloss-desc\">Turns the laser fully off during pure black transitions for true zero-light darkness, then wakes immediately on content.</div><div class=\"gloss-tip\">Choose <b>Instant (0s)</b> for immediate blackout, or <b>Fast / Cinema / Slow</b> for a smooth fade.</div></div>\n" +
             "          <div class=\"gloss-item\"><div class=\"gloss-head\">Subtitle Mask <span class=\"tier t-gen\">General</span></div><div class=\"gloss-desc\">Ignores bright text in the bottom strip of the frame when measuring scene brightness.</div><div class=\"gloss-tip\">Stops white subtitles in dark movies from pumping the entire screen brighter and darker.</div></div>\n" +
             "          <div class=\"gloss-item\"><div class=\"gloss-head\">TV Top HUD ON / OFF <span class=\"tier t-gen\">General</span></div><div class=\"gloss-desc\">Shows or hides the compact live status bar along the top edge of the projector screen.</div><div class=\"gloss-tip\">Turn OFF for distraction-free viewing. Does not affect the dimming engine or this Web Remote.</div></div>\n" +
             "          <div class=\"gloss-item\"><div class=\"gloss-head\">Reset to Default <span class=\"tier t-gen\">General</span></div><div class=\"gloss-desc\">Restores all picture, screen, iris, and dimming settings to factory defaults (120&Prime;, 1.00 gain, f/4.0, Standard look, Toe 0).</div><div class=\"gloss-tip\">Keeps your Web Remote PIN, master Engine ON/OFF state, and saved presets.</div></div>\n" +
             "          <div class=\"gloss-item\"><div class=\"gloss-head\">Web Remote PIN Lock <span class=\"tier t-gen\">General</span></div><div class=\"gloss-desc\">Optional lock for this Web Remote. No PIN is required by default.</div><div class=\"gloss-tip\">Toggle ON to choose your own 4&ndash;8 digit PIN. You can change or remove it anytime here or from the TV app screen.</div></div>\n" +
             "          <div class=\"gloss-sec\">Picture Profiles &amp; Controls</div>\n" +
-            "          <div class=\"gloss-item\"><div class=\"gloss-head\">Presets Tab (3 Slots Each: SDR, HDR10, HDR10+, Dolby Vision) <span class=\"tier t-gen\">General</span></div><div class=\"gloss-desc\">Dedicated tab for saving, renaming, and recalling three presets each for SDR, HDR10, HDR10+, and Dolby Vision.</div><div class=\"gloss-tip\">Each preset saves your <b>Projector Iris F-stop</b> (e.g. f/5.5 for Dark Room, f/2.0 for Bright Room), Look, Toe Mode &amp; Level, and Highlight Knee. Tapping a preset moves the physical iris and recalculates brightness automatically.</div></div>\n" +
+            "          <div class=\"gloss-item\"><div class=\"gloss-head\">Presets Tab (3 Slots Each: SDR, HDR10, HDR10+, Dolby Vision) <span class=\"tier t-gen\">General</span></div><div class=\"gloss-desc\">Dedicated tab for saving, renaming, and recalling three presets each for SDR, HDR10, HDR10+, and Dolby Vision.</div><div class=\"gloss-tip\">Each preset saves your <b>Projector Iris F-stop</b> (e.g. f/5.5 for Dark Room, f/2.0 for Bright Room), Look, Toe Mode &amp; Level, Highlight Knee, and (for <b>HDR10</b>) your <b>Engine vs. XGIMI Native DTM</b>, <b>ST.2084 Track</b>, and <b>Midtone/Highlight</b> tuning. The TV app &amp; remote hotkey overlay cycle these same slots.</div></div>\n" +
             "          <div class=\"gloss-item\"><div class=\"gloss-head\">Look Modes: Dark / Standard / Bright <span class=\"tier t-gen\">General</span></div><div class=\"gloss-desc\">Shifts dimming depth, LUT gain, and highlight knee smoothly around your screen&rsquo;s calibrated baseline.</div><div class=\"gloss-tip\"><b>Dark:</b> deepest blacks for dark rooms. <b>Standard:</b> balanced reference. <b>Bright:</b> higher floor and extra punch for ambient light.</div></div>\n" +
             "          <div class=\"gloss-item\"><div class=\"gloss-head\">EOTF / Gamma Graph <span class=\"tier t-gen\">General</span></div><div class=\"gloss-desc\">Live curve showing how input video maps to light on screen. Gray = reference, Violet = dynamic base, Teal = your live adjusted curve.</div><div class=\"gloss-tip\">On SDR, switch between <b>EOTF/Gamma</b>, <b>0-20% Toe</b> (shadow zoom), and <b>Eff Gamma</b>.</div></div>\n" +
             "          <div class=\"gloss-item\"><div class=\"gloss-head\">Shadow Brightness (Toe &mdash; Constant vs Dynamic) <span class=\"tier t-gen\">General</span></div><div class=\"gloss-desc\">Brightens (+) or deepens (&minus;) just-above-black shadow detail (1%&ndash;15%) without lifting pure black.</div><div class=\"gloss-tip\"><b>Constant</b> applies to all scenes. <b>Dynamic (Dark Scenes)</b> keeps bright scenes untouched and fades your Toe adjustment in only as the laser dims. Tap the number next to the slider to reset to 0.</div></div>\n" +
@@ -1351,6 +1433,7 @@ public final class WebControlServer {
             "          <div class=\"gloss-item\"><div class=\"gloss-head\">Block Native DBLE <span class=\"tier t-adv\">Advanced</span></div><div class=\"gloss-desc\">Keeps the projector&rsquo;s native DBLE off during App mode so it doesn&rsquo;t fight this engine (automatically paused in Stock A/B mode).</div></div>\n" +
             "          <div class=\"gloss-item\"><div class=\"gloss-head\">Low-Laser RGB Tint Trim, Diode Curve &amp; Scatter Guard <span class=\"tier t-adv\">Advanced</span></div><div class=\"gloss-desc\">Expert calibration tools for low-power color balance, diode efficiency droop, and lens ANSI scatter floor protection.</div></div>\n" +
             "          <div class=\"gloss-item\"><div class=\"gloss-head\">SDR Curve Strategy, LUT Comp &amp; Peak Nits Override <span class=\"tier t-adv\">Advanced</span></div><div class=\"gloss-desc\">Overrides automatic screen calibration for expert testing (Gain + Knee vs. Dynamic Gamma, LUT toggle, manual HDR10 peak nits).</div></div>\n" +
+            "          <div class=\"gloss-item\"><div class=\"gloss-head\">App Updates &amp; Version Manager <span class=\"tier t-adv\">Advanced</span></div><div class=\"gloss-desc\">Checks GitHub Releases directly from the projector, verifies the APK signature, and lets you upgrade in place or browse any published version.</div><div class=\"gloss-tip\">Newer/current releases install with 1 click on the projector screen (settings preserved). For older releases (downgrades), Android blocks in-place overwrites &mdash; use <b>Save .apk1 to Projector Downloads</b>, download a backup, uninstall current, then open the saved <code>.apk1</code> in File Manager.</div></div>\n" +
             "          <div class=\"gloss-item\"><div class=\"gloss-head\">Backup &amp; Restore <span class=\"tier t-adv\">Advanced</span></div><div class=\"gloss-desc\">Download or restore all settings and named presets as a JSON file (PIN is never included).</div></div>\n" +
             "        </div>\n" +
             "        <div id=\"glossaryEmpty\" class=\"sub hidden\" style=\"text-align:center;padding:12px 0;\">No controls match your search.</div>\n" +
@@ -1434,7 +1517,7 @@ public final class WebControlServer {
             "          <button id=\"dvBtn1\" onclick=\"setDolbyMode(1)\">Dark (Soft)</button>\n" +
             "          <button id=\"dvBtn2\" onclick=\"setDolbyMode(2)\">Custom</button>\n" +
             "        </div>\n" +
-            "        <div class=\"hint\" style=\"margin-bottom:0;\">Dolby Vision has its own independent Look, Toe, Knee, and Presets. DM4 screen size &amp; gain auto-sync from <b>General</b>, and the adaptive knee stays gentler so highlights aren&rsquo;t double-compressed.</div>\n" +
+            "        <div class=\"hint\" style=\"margin-bottom:0;\">Dolby Vision has its own independent Look, Toe, Knee, and Presets. DM4 screen size &amp; gain auto-sync from <b>Advanced &amp; Diagnostics</b>, and the adaptive knee stays gentler so highlights aren&rsquo;t double-compressed.</div>\n" +
             "      </div>\n" +
             "      <div id=\"hdr10pNote\" class=\"card hidden\" style=\"padding:10px 12px;border-color:#264653;\">\n" +
             "        <div class=\"sub\" style=\"color:var(--cyan);\"><b>HDR10+ Independent Profile</b> &mdash; Settings and presets here are separate from HDR10, Dolby Vision, and SDR. The adaptive knee stays gentler so HDR10+&rsquo;s per-scene tone mapping isn&rsquo;t double-compressed.</div>\n" +
@@ -1542,6 +1625,38 @@ public final class WebControlServer {
             "            </div>\n" +
             "          </div>\n" +
             "        </details>\n" +
+            "        <div id=\"screenCalibSec\" class=\"adv-sec\">\n" +
+            "          <div class=\"label\">Screen Size &amp; Gain Calibration</div>\n" +
+            "          <div class=\"label\" style=\"margin-top:4px;margin-bottom:2px;\">Screen Size (16:9 Diagonal)</div>\n" +
+            "          <div class=\"sld-row\">\n" +
+            "            <span class=\"sub\">100&Prime;</span>\n" +
+            "            <input id=\"screenSizeSlider\" type=\"range\" min=\"100\" max=\"200\" step=\"5\" value=\"120\">\n" +
+            "            <span class=\"sub\">200&Prime;</span>\n" +
+            "            <span id=\"lblScreenSize\" class=\"sld-val\">120&Prime;</span>\n" +
+            "          </div>\n" +
+            "          <div class=\"row\" style=\"margin-bottom:8px;\">\n" +
+            "            <button data-set=\"screenSizeInches\" data-val=\"100\">100&Prime;</button>\n" +
+            "            <button data-set=\"screenSizeInches\" data-val=\"120\">120&Prime;</button>\n" +
+            "            <button data-set=\"screenSizeInches\" data-val=\"135\">135&Prime;</button>\n" +
+            "            <button data-set=\"screenSizeInches\" data-val=\"150\">150&Prime;</button>\n" +
+            "            <button data-set=\"screenSizeInches\" data-val=\"180\">180&Prime;</button>\n" +
+            "            <button data-set=\"screenSizeInches\" data-val=\"200\">200&Prime;</button>\n" +
+            "          </div>\n" +
+            "          <div class=\"label\" style=\"margin-bottom:2px;\">Screen Gain</div>\n" +
+            "          <div class=\"sld-row\">\n" +
+            "            <span class=\"sub\">0.60</span>\n" +
+            "            <input id=\"screenGainSlider\" type=\"range\" min=\"60\" max=\"150\" step=\"5\" value=\"100\">\n" +
+            "            <span class=\"sub\">1.50</span>\n" +
+            "            <span id=\"lblScreenGain\" class=\"sld-val\">1.00</span>\n" +
+            "          </div>\n" +
+            "          <div class=\"row\">\n" +
+            "            <button data-set=\"screenGainPct\" data-val=\"60\">0.6</button>\n" +
+            "            <button data-set=\"screenGainPct\" data-val=\"80\">0.8</button>\n" +
+            "            <button data-set=\"screenGainPct\" data-val=\"100\">1.0</button>\n" +
+            "            <button data-set=\"screenGainPct\" data-val=\"110\">1.1</button>\n" +
+            "            <button data-set=\"screenGainPct\" data-val=\"130\">1.3</button>\n" +
+            "          </div>\n" +
+            "        </div>\n" +
             "        <div class=\"adv-sec\">\n" +
             "          <div class=\"label\">Transition Speeds</div>\n" +
             "          <div class=\"label\" style=\"margin-top:4px;\">Brighten Speed (Dark &rarr; Bright)</div>\n" +
@@ -1636,6 +1751,29 @@ public final class WebControlServer {
             "            <button data-set=\"measuredPeakNits\" data-val=\"300\">300</button>\n" +
             "          </div>\n" +
             "        </div>\n" +
+            "        <div id=\"updatesSec\" class=\"adv-sec\">\n" +
+            "          <div class=\"label\">App Updates &amp; Version Manager<span id=\"lblCurVer\" style=\"float:right;color:var(--acc);text-transform:none;letter-spacing:0;\">Installed: v1.8.0</span></div>\n" +
+            "          <div class=\"row\" style=\"margin-bottom:6px;\">\n" +
+            "            <button id=\"btnCheckUpdates\" onclick=\"checkGitHubUpdates()\">Check GitHub for Updates</button>\n" +
+            "          </div>\n" +
+            "          <div id=\"lblUpdateStatus\" class=\"sub\">Tap Check GitHub to check for newer releases or browse all published versions.</div>\n" +
+            "          <div id=\"releasePickerWrap\" class=\"hidden\" style=\"margin-top:8px;\">\n" +
+            "            <div class=\"label\" style=\"margin-bottom:4px;\">Published Versions (GitHub Releases)</div>\n" +
+            "            <select id=\"selReleaseVer\" class=\"txt-box\" style=\"margin-bottom:6px;\" onchange=\"renderSelectedRelease()\"></select>\n" +
+            "            <div id=\"releaseNotesBox\" class=\"calc-box\" style=\"margin-top:0;margin-bottom:8px;\">\n" +
+            "              <div id=\"relMetaLine\" class=\"calc-main\" style=\"font-size:12.5px;\">--</div>\n" +
+            "              <div id=\"relNotesText\" class=\"calc-sub\" style=\"white-space:pre-wrap;margin-top:4px;\"></div>\n" +
+            "              <div style=\"margin-top:6px;\"><a id=\"relDlLink\" href=\"#\" target=\"_blank\" rel=\"noopener noreferrer\" style=\"font-size:11.5px;color:var(--cyan);\">Direct APK Download</a></div>\n" +
+            "            </div>\n" +
+            "            <div class=\"row\">\n" +
+            "              <button id=\"btnInstallVer\" class=\"primary\" onclick=\"installSelectedRelease()\">Install Selected Version</button>\n" +
+            "              <button id=\"btnSaveApk1\" class=\"warn hidden\" onclick=\"saveSelectedApk1()\">Save .apk1 to Projector Downloads</button>\n" +
+            "              <button id=\"btnUninstallCur\" class=\"danger hidden\" onclick=\"uninstallForDowngrade()\">Uninstall Current (for Downgrade)</button>\n" +
+            "            </div>\n" +
+            "            <div id=\"downgradeHint\" class=\"sub hidden\" style=\"margin-top:4px;color:var(--amber);\"></div>\n" +
+            "          </div>\n" +
+            "          <div id=\"updateProgressMsg\" class=\"sub\" style=\"margin-top:6px;\"></div>\n" +
+            "        </div>\n" +
             "        <div class=\"adv-sec\">\n" +
             "          <div class=\"label\">Backup &amp; Restore</div>\n" +
             "          <div class=\"row\">\n" +
@@ -1649,13 +1787,22 @@ public final class WebControlServer {
             "    </details>\n" +
             "    <div id=\"appMsg\" class=\"msg\"></div>\n" +
             "  </div>\n" +
+            "  <div id=\"stickyBar\" class=\"sticky-bar hidden\">\n" +
+            "    <div class=\"sticky-in\">\n" +
+            "      <div class=\"sb-info\">\n" +
+            "        <span id=\"sbSig\" class=\"sb-sig\">--</span>\n" +
+            "        <span id=\"sbLaser\" class=\"sb-laser\">--</span>\n" +
+            "      </div>\n" +
+            "      <button id=\"sbAbBtn\" onclick=\"toggleBypassSticky()\">A/B: APP</button>\n" +
+            "    </div>\n" +
+            "  </div>\n" +
             "</div>\n" +
             "";
 
     private static final String HTML_SCRIPT_1 =
             "<script>\n" +
             "let cfgState=null,frames=[],paused=false,scrubIdx=-1,telTimer=null,cfgTimer=null,recorder=null,recChunks=[];\n" +
-            "let cfgEpoch=0,patchInFlight=0,pinEnabled=false,pinMsgSticky=false;\n" +
+            "let cfgEpoch=0,patchInFlight=0,pinEnabled=false,pinMsgSticky=false,updState=null,updPollTimer=null;\n" +
             "let animLuma=new Array(64).fill(0),animPeak=new Array(64).fill(0),lastTel=null;\n" +
             "let lowEndDragging=false,lowEndTimer=null,kneeDragging=false,kneeTimer=null,sizeDragging=false,sizeTimer=null,gainDragging=false,gainTimer=null;\n" +
             "let dtmMidDragging=false,dtmMidTimer=null,dtmHiDragging=false,dtmHiTimer=null;\n" +
@@ -1691,8 +1838,85 @@ public final class WebControlServer {
             "  if(pinOn!==undefined)pinEnabled=!!pinOn;\n" +
             "  $('loginView').classList.toggle('hidden',ok);\n" +
             "  $('appView').classList.toggle('hidden',!ok);\n" +
+            "  const sb=$('stickyBar');if(sb)sb.classList.toggle('hidden',!ok);\n" +
+            "  document.body.classList.toggle('has-sticky',!!ok);\n" +
             "  $('btnLogout').classList.toggle('hidden',!(ok&&pinEnabled));\n" +
-            "  if(ok){pollTel();pollCfg();requestAnimationFrame(drawLoop);}else{clearTimeout(telTimer);clearTimeout(cfgTimer);}\n" +
+            "  if(ok){pollTel();pollCfg();loadUpdateState();requestAnimationFrame(drawLoop);}else{clearTimeout(telTimer);clearTimeout(cfgTimer);clearTimeout(updPollTimer);}\n" +
+            "}\n" +
+            "function toggleBypassSticky(){if(!cfgState)return;patch({bypass:!cfgState.bypass});}\n" +
+            "function fmtBytes(b){b=Number(b)||0;return b>=1048576?((b/1048576).toFixed(2)+' MB'):(Math.max(1,Math.round(b/1024))+' KB');}\n" +
+            "async function loadUpdateState(){try{const d=await req('/api/updates');renderUpdateState(d);}catch(_){}}\n" +
+            "async function checkGitHubUpdates(){\n" +
+            "  const btn=$('btnCheckUpdates');if(btn){btn.disabled=true;btn.textContent='Checking GitHub...';}\n" +
+            "  if($('lblUpdateStatus'))$('lblUpdateStatus').textContent='Fetching published releases from GitHub...';\n" +
+            "  try{const d=await req('/api/updates?refresh=1');renderUpdateState(d);}\n" +
+            "  catch(e){if($('lblUpdateStatus'))$('lblUpdateStatus').textContent='Update check failed: '+e.message;}\n" +
+            "  finally{if(btn){btn.disabled=false;btn.textContent='Check GitHub for Updates';}}\n" +
+            "}\n" +
+            "function renderUpdateState(d){\n" +
+            "  if(!d)return;updState=d;\n" +
+            "  const cv=$('lblCurVer');if(cv)cv.textContent='Installed: v'+(d.currentVersion||'1.8.0');\n" +
+            "  const stEl=$('lblUpdateStatus');\n" +
+            "  const list=d.releases||[];\n" +
+            "  if(stEl){\n" +
+            "    if(d.updateAvailable&&d.latestTag){stEl.style.color='var(--acc)';stEl.textContent='Update available: '+d.latestTag+' (installed v'+d.currentVersion+').';}\n" +
+            "    else if(list.length>0){stEl.style.color='var(--cyan)';stEl.textContent='Up to date (v'+d.currentVersion+'). '+list.length+' published version'+(list.length===1?'':'s')+' available below.';}\n" +
+            "    else if(d.message){stEl.style.color=(d.state==='error'?'var(--bad)':'var(--muted)');stEl.textContent=d.message;}\n" +
+            "  }\n" +
+            "  const wrap=$('releasePickerWrap'),sel=$('selReleaseVer');\n" +
+            "  if(wrap&&sel){\n" +
+            "    wrap.classList.toggle('hidden',list.length===0);\n" +
+            "    if(list.length>0){\n" +
+            "      const prev=sel.value;\n" +
+            "      sel.innerHTML='';\n" +
+            "      list.forEach(r=>{\n" +
+            "        const o=document.createElement('option');\n" +
+            "        o.value=r.tagName;\n" +
+            "        const badge=r.relation==='newer'?' (Newer)':(r.relation==='current'?' (Current)':' (Older)');\n" +
+            "        o.textContent=r.tagName+badge+(r.prerelease?' [Pre]':'');\n" +
+            "        sel.appendChild(o);\n" +
+            "      });\n" +
+            "      if(prev&&list.some(r=>r.tagName===prev))sel.value=prev;\n" +
+            "      renderSelectedRelease();\n" +
+            "    }\n" +
+            "  }\n" +
+            "  const pm=$('updateProgressMsg');\n" +
+            "  if(pm){\n" +
+            "    const active=(d.state==='downloading'||d.state==='verifying'||d.state==='checking'||d.state==='pending_confirm');\n" +
+            "    pm.style.color=d.state==='error'?'var(--bad)':(d.state==='done'||d.state==='saved_apk1'?'var(--acc)':'var(--amber)');\n" +
+            "    pm.textContent=d.message?(d.message+(d.state==='downloading'&&d.progressPct>0?(' ('+d.progressPct+'%)'):'')):'';\n" +
+            "    clearTimeout(updPollTimer);\n" +
+            "    if(active)updPollTimer=setTimeout(loadUpdateState,1000);\n" +
+            "  }\n" +
+            "}\n" +
+            "function selectedReleaseObj(){const sel=$('selReleaseVer');if(!sel||!updState||!updState.releases)return null;return updState.releases.find(r=>r.tagName===sel.value)||null;}\n" +
+            "function renderSelectedRelease(){\n" +
+            "  const r=selectedReleaseObj();if(!r)return;\n" +
+            "  const dt=(r.publishedAt||'').slice(0,10);\n" +
+            "  const ml=$('relMetaLine');if(ml)ml.textContent=r.tagName+' • '+(r.relation==='newer'?'Newer Update':(r.relation==='current'?'Installed Version':'Older Release (Downgrade)'))+(dt?(' • '+dt):'')+' • '+fmtBytes(r.apkSize);\n" +
+            "  const nt=$('relNotesText');if(nt)nt.textContent=r.body||'No release notes.';\n" +
+            "  const dl=$('relDlLink');if(dl){dl.href=r.apkUrl||'#';dl.textContent='Direct Download: '+(r.apkName||'APK');}\n" +
+            "  const isOlder=(r.relation==='older');\n" +
+            "  const bi=$('btnInstallVer');if(bi){bi.classList.toggle('hidden',isOlder);bi.textContent=(r.relation==='current'?'Reinstall ':'Install ')+r.tagName;}\n" +
+            "  const bs=$('btnSaveApk1');if(bs)bs.classList.toggle('hidden',!isOlder);\n" +
+            "  const bu=$('btnUninstallCur');if(bu)bu.classList.toggle('hidden',!isOlder);\n" +
+            "  const dh=$('downgradeHint');\n" +
+            "  if(dh){dh.classList.toggle('hidden',!isOlder);if(isOlder)dh.textContent='Downgrade note: Android blocks in-place downgrades. 1) Tap Download Backup below. 2) Tap Save .apk1 above. 3) Uninstall Current and open the saved .apk1 in File Manager. (PC ADB alternative: adb install -r -d '+(r.apkName||'app.apk')+')';}\n" +
+            "}\n" +
+            "async function installSelectedRelease(){\n" +
+            "  const r=selectedReleaseObj();if(!r)return;\n" +
+            "  try{const d=await req('/api/updates',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'install',tag:r.tagName})});renderUpdateState(d);}\n" +
+            "  catch(e){if($('updateProgressMsg')){$('updateProgressMsg').style.color='var(--bad)';$('updateProgressMsg').textContent=e.message;}}\n" +
+            "}\n" +
+            "async function saveSelectedApk1(){\n" +
+            "  const r=selectedReleaseObj();if(!r)return;\n" +
+            "  try{const d=await req('/api/updates',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'download_apk1',tag:r.tagName})});renderUpdateState(d);}\n" +
+            "  catch(e){if($('updateProgressMsg')){$('updateProgressMsg').style.color='var(--bad)';$('updateProgressMsg').textContent=e.message;}}\n" +
+            "}\n" +
+            "async function uninstallForDowngrade(){\n" +
+            "  if(!confirm('Open Android uninstall prompt on the projector?\\n\\nMake sure you tapped Download Backup and Save .apk1 first!'))return;\n" +
+            "  try{const d=await req('/api/updates',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'uninstall'})});renderUpdateState(d);}\n" +
+            "  catch(e){if($('updateProgressMsg')){$('updateProgressMsg').style.color='var(--bad)';$('updateProgressMsg').textContent=e.message;}}\n" +
             "}\n" +
             "async function req(url,opts){\n" +
             "  const r=await fetch(url,Object.assign({credentials:'same-origin'},opts||{}));\n" +
@@ -1726,13 +1950,15 @@ public final class WebControlServer {
             "function slotMetaShort(sl){\n" +
             "  const im=(sl.irisMode!=null)?Math.max(0,Math.min(5,Number(sl.irisMode))):2;\n" +
             "  const tStr=sl.lowEndLutLiftPct?(' • Toe '+fmtSigned(sl.lowEndLutLiftPct)+(sl.toeMode===1?'D':'')):'';\n" +
-            "  return IRIS_LBL[im]+' • '+LOOK_LBL[lookIdx(sl.lookMode)]+tStr;\n" +
+            "  const dStr=sl.hdr10UseNativeDtm?' • NDTM':(sl.hdr10St2084TrackEnabled?' • ST2084':'');\n" +
+            "  return IRIS_LBL[im]+' • '+LOOK_LBL[lookIdx(sl.lookMode)]+tStr+dStr;\n" +
             "}\n" +
             "function slotMetaFull(sl){\n" +
             "  const im=(sl.irisMode!=null)?Math.max(0,Math.min(5,Number(sl.irisMode))):2;\n" +
             "  const tm=(sl.toeMode===1)?' Dyn':'';\n" +
             "  const kn=sl.kneeMode===1?('MK '+sl.manualKneeInputPct+'%'):('K '+sl.highlightKneePct+'%');\n" +
-            "  return IRIS_LBL[im]+' • '+LOOK_LBL[lookIdx(sl.lookMode)]+' • Toe '+fmtSigned(sl.lowEndLutLiftPct||0)+tm+' • '+kn;\n" +
+            "  const dStr=sl.hdr10UseNativeDtm?(' • Native DTM '+fmtSigned(sl.hdr10NativeDtmMidtonePct||0)+'/'+fmtSigned(sl.hdr10NativeDtmHighlightPct||0)):(sl.hdr10St2084TrackEnabled?' • ST.2084':'');\n" +
+            "  return IRIS_LBL[im]+' • '+LOOK_LBL[lookIdx(sl.lookMode)]+' • Toe '+fmtSigned(sl.lowEndLutLiftPct||0)+tm+' • '+kn+dStr;\n" +
             "}\n" +
             "function renderProfilePresets(){\n" +
             "  if(!profilePresets)return;\n" +
@@ -1823,13 +2049,14 @@ public final class WebControlServer {
             "function renderPinState(s){\n" +
             "  pinEnabled=!!s.webUiPinEnabled;\n" +
             "  const lo=$('btnLogout');if(lo)lo.classList.toggle('hidden',!pinEnabled);\n" +
-            "  const bt=$('btnPinToggle');if(bt){bt.textContent=pinEnabled?'PIN Lock: ON (Tap to Remove)':'PIN Lock: OFF (Add PIN)';bt.className=pinEnabled?'on':'';}\n" +
+            "  const bt=$('btnPinToggle');if(bt){bt.textContent=pinEnabled?'PIN: ON (Remove)':'PIN: OFF (Add)';bt.className=pinEnabled?'on':'';}\n" +
             "  const bc=$('btnChangePin');if(bc)bc.classList.toggle('hidden',!pinEnabled);\n" +
             "  const pm=$('pinMsg');\n" +
             "  if(pm&&!pinMsgSticky){\n" +
             "    pm.style.color='';\n" +
-            "    pm.textContent=pinEnabled?'PIN Lock is active. Change or remove it here, or remove it from the TV app if forgotten.':'No PIN required by default. Enable to lock this Web Remote with your own 4–8 digit PIN.';\n" +
-            "  }\n" +
+            "    pm.classList.toggle('hidden',!pinEnabled);\n" +
+            "    if(pinEnabled)pm.textContent='PIN Lock is active. Change or remove it here, or from the TV app if forgotten.';\n" +
+            "  }else if(pm&&pinMsgSticky){pm.classList.remove('hidden');}\n" +
             "}\n" +
             "async function onPinToggleClick(){\n" +
             "  if(!pinEnabled){togglePinInput(true);return;}\n" +
@@ -1943,6 +2170,9 @@ public final class WebControlServer {
             "  $('kneeBlock').classList.toggle('hidden',editProf==='sdr'&&Number(s.sdrLutMode||0)===1);\n" +
             "  $('btnMaster').textContent='Engine: '+(s.enabled?'ON':'OFF');$('btnMaster').className='big '+(s.enabled?'on':'danger');\n" +
             "  $('btnBypass').textContent=bypass?'A/B: STOCK (DBLE+DTM ON)':'A/B: APP (DBLE+DTM OFF)';$('btnBypass').className='big '+(bypass?'warn':'on');\n" +
+            "  const sbAb=$('sbAbBtn');if(sbAb){sbAb.textContent=bypass?'A/B: STOCK':'A/B: APP';sbAb.className=bypass?'warn':'on';}\n" +
+            "  const bai=$('btnAutoIris');if(bai){bai.textContent='Auto-Iris per Format: '+(s.autoIrisPerFormat?'ON':'OFF');bai.className=s.autoIrisPerFormat?'on':'';}\n" +
+            "  const am=$('lblAutoIrisMap');if(am){const il=v=>IRIS_LBL[Math.max(0,Math.min(5,v!=null?Number(v):2))];am.textContent='SDR: '+il(s.sdrIrisMode)+' • HDR10: '+il(s.hdrIrisMode)+' • HDR10+: '+il(s.hdr10pIrisMode)+' • DV: '+il(s.dvIrisMode);}\n" +
             "  $('btnHud').textContent='TV Top HUD: '+(s.hudEnabled?'ON':'OFF');$('btnHud').className=s.hudEnabled?'on':'';\n" +
             "  $('btnBlockDble').textContent='Block Native DBLE: '+(s.blockNativeDble?'ON':'OFF');$('btnBlockDble').className=s.blockNativeDble?'on':'';\n" +
             "  $('btnScatterGuard').textContent='ANSI Scatter Guard: '+(s.opticalScatterGuardEnabled?'ON':'OFF');$('btnScatterGuard').className=s.opticalScatterGuardEnabled?'on':'';\n" +
@@ -1992,14 +2222,17 @@ public final class WebControlServer {
             "  const modeStr=t.bypass?'Stock Mode':(t.running?'App Active':'Engine Off');\n" +
             "  const vs=$('vSigState');if(vs){vs.textContent=sig+' • '+modeStr;vs.style.color=t.bypass?'var(--amber)':(t.running?'var(--cyan)':'var(--muted)');}\n" +
             "  const vl=$('vLaser');if(vl){vl.textContent=t.bypass?('Native DBLE (Base '+(t.ceil||1000)+')'):(t.blanked?'Blackout (0%)':(t.ceil>0?(lp+'% ('+t.laser+'/'+t.ceil+')'):'--'));vl.style.color=t.bypass?'var(--amber)':'var(--acc)';}\n" +
+            "  const sbs=$('sbSig');if(sbs)sbs.textContent=sig+(t.bypass?' • STOCK':'');\n" +
+            "  const sbl=$('sbLaser');if(sbl)sbl.textContent=t.bypass?'Native DBLE':(t.blanked?'Blackout':(t.ceil>0?(lp+'% ('+t.laser+')'):'--'));\n" +
+            "  const fl=(t.cut?' [CUT]':'')+(t.dissolveActive?' [DIS]':'');\n" +
             "  const db=dbleLabel(t.nativeDble),dt=t.hdr?dtmLabel(t.hdrDyTone):'SDR';\n" +
             "  const dh=$('lblHdrDtmHw');if(dh)dh.textContent=(t.hdrDyTone===1||t.hdrDyTone===0)?('HW DTM: '+dtmLabel(t.hdrDyTone)):'';\n" +
             "  const vn=$('vNativeState');if(vn){vn.textContent='DBLE '+db+' • DTM '+dt;vn.style.color=(t.nativeDble===1||t.hdrDyTone===1)?'var(--amber)':'var(--acc)';}\n" +
             "  const dbBlk=(t.dbleSuppressed>0)?(' (blk '+t.dbleSuppressed+')'):'';\n" +
-            "  const sb=$('lblScopeBadge');if(sb)sb.textContent=sig+' | '+(t.vssOpen?t.vssBackend:'WAIT')+(t.loopMs?(' '+t.loopMs.toFixed(0)+'ms'):'');\n" +
+            "  const sb=$('lblScopeBadge');if(sb)sb.textContent=sig+' | '+(t.vssOpen?t.vssBackend:'WAIT')+(t.loopMs?(' '+t.loopMs.toFixed(0)+'ms'):'')+fl;\n" +
             "  $('vLut').textContent=t.bypass?('Native ('+(t.hdr?'DBLE+DTM':'DBLE')+')'):((t.gain||1).toFixed(2)+'x | Toe '+fmtSigned(t.lowEndLift||0));\n" +
             "  $('vFftb').textContent=(t.bypass?'STOCK':t.fftb)+' | Trim '+t.trimBlend+'%';\n" +
-            "  const vd=$('vDiag');if(vd)vd.textContent='APL '+(t.apl||0).toFixed(1)+'% • P99 '+Math.round(t.p995||0)+'%';\n" +
+            "  const vd=$('vDiag');if(vd)vd.textContent='APL '+(t.apl||0).toFixed(1)+'% • P99 '+Math.round(t.p995||0)+'%'+fl;\n" +
             "  const dl=$('lblDbleLive');if(dl)dl.textContent='DBLE '+db+dbBlk;\n" +
             "  const hl=hwIrisLabel(t.hwIris);\n" +
             "  ['lblHwIris','lblHwIrisProf'].forEach(id=>{const el=$(id);if(el)el.textContent=hl?('HW: '+hl):'';});\n" +
@@ -2097,16 +2330,17 @@ public final class WebControlServer {
             "    ctx.fillText(t.bypass?('LUT: NATIVE '+(t.hdr?'DTM':'STOCK')):('LUT: '+(t.gain||1).toFixed(2)+'x  TOE: '+fmtSigned(t.lowEndLift||0)),hx+250,24);\n" +
             "    ctx.fillStyle='#FBBF24';\n" +
             "    const stTag=t.bypass?'STOCK':(t.staticHold?'HOLD':t.fftb);\n" +
-            "    ctx.fillText(stTag+(t.cut?' [CUT]':'')+(t.antiPump>0.35?' [AP]':''),hx+465,24);\n" +
+            "    ctx.fillText(stTag+(t.cut?' [CUT]':'')+(t.dissolveActive?' [DIS]':'')+(t.antiPump>0.35?' [AP]':''),hx+450,24);\n" +
             "    ctx.font='11px monospace';ctx.fillStyle='#94A3B8';\n" +
             "    const rgb=t.hwRgb||[0,0,0];\n" +
             "    ctx.fillText('APL '+(t.apl||0).toFixed(1)+'%  P99.5 '+(t.p995||0).toFixed(1)+'%  PeakRGB P99.5 '+(t.p995Peak||0).toFixed(1)+'%  DAC['+rgb[0]+','+rgb[1]+','+rgb[2]+']',hx+8,40);\n" +
             "  } else {ctx.fillStyle='#64748B';ctx.font='14px sans-serif';ctx.fillText('Waiting for live Titan Noir histogram frames...',hx+130,hy+95);}\n" +
             "  const tx=14,ty=262,tw=W-28,th=84;\n" +
             "  ctx.fillStyle='#090D15';ctx.fillRect(tx,ty,tw,th);ctx.strokeStyle='#1E293B';ctx.strokeRect(tx,ty,tw,th);\n" +
-            "  ctx.font='10px monospace';ctx.fillStyle='#64748B';ctx.fillText('15s TIMELINE  Teal=Laser%  Cyan=LUTGain  Amber=APL%  Red=Cut',tx+6,ty+12);\n" +
+            "  ctx.font='10px monospace';ctx.fillStyle='#64748B';ctx.fillText('15s TIMELINE  Teal=Laser%  Cyan=LUTGain  Amber=APL%  Red=Cut  Violet=Dis',tx+6,ty+12);\n" +
             "  if(frames.length>1){\n" +
             "    frames.forEach((f,i)=>{if(f.cut){ctx.fillStyle='rgba(248,113,113,0.45)';ctx.fillRect(tx+(i/119)*tw,ty+14,2,th-16);}\n" +
+            "      else if(f.dissolveActive){ctx.fillStyle='rgba(167,139,250,0.45)';ctx.fillRect(tx+(i/119)*tw,ty+14,2,th-16);}\n" +
             "      if(f.blanked||f.bypass){ctx.fillStyle='rgba(167,139,250,0.22)';ctx.fillRect(tx+(i/119)*tw,ty+th-6,Math.max(2,tw/119),4);}});\n" +
             "    const plot=(fn,col,dash)=>{ctx.save();if(dash)ctx.setLineDash([4,3]);ctx.strokeStyle=col;ctx.lineWidth=1.6;ctx.beginPath();\n" +
             "      frames.forEach((f,i)=>{const x=tx+(i/119)*tw,y=ty+th-4-Math.max(0,Math.min(1,fn(f)))*(th-20);if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);});ctx.stroke();ctx.restore();};\n" +
@@ -2498,7 +2732,7 @@ public final class WebControlServer {
             "$('pinInput').addEventListener('keydown',e=>{if(e.key==='Enter')$('btnLogin').click();});\n" +
             "$('newPinInput').addEventListener('keydown',e=>{if(e.key==='Enter')saveCustomPin();});\n" +
             "$('btnLogout').onclick=async()=>{const d=await fetch('/api/logout',{method:'POST',credentials:'same-origin'}).then(r=>r.json()).catch(()=>({}));showAuth(!!d.authenticated,!!d.pinEnabled);};\n" +
-            "['btnMaster','btnBypass','btnHud','btnBlockDble','btnScatterGuard','btnFftb'].forEach(id=>{\n" +
+            "['btnMaster','btnBypass','btnHud','btnBlockDble','btnScatterGuard','btnFftb','btnAutoIris'].forEach(id=>{\n" +
             "  $(id).onclick=()=>{if(!cfgState)return;const k=$(id).getAttribute('data-k');const o={};o[k]=(k==='bypass')?!cfgState.bypass:!cfgState.settings[k];patch(o);};\n" +
             "});\n" +
             "document.querySelectorAll('button[data-pset]').forEach(b=>{\n" +
@@ -2510,7 +2744,9 @@ public final class WebControlServer {
             "    if(k==='screenSizeInches'){sizeDragging=false;clearTimeout(sizeTimer);$('screenSizeSlider').value=v;if(cfgState&&cfgState.settings){cfgState.settings.screenSizeInches=v;renderBaselineLabels(cfgState.settings);}syncDataSetButtons(k,v);}\n" +
             "    else if(k==='screenGainPct'){gainDragging=false;clearTimeout(gainTimer);$('screenGainSlider').value=v;if(cfgState&&cfgState.settings){cfgState.settings.screenGainPct=v;renderBaselineLabels(cfgState.settings);}syncDataSetButtons(k,v);}\n" +
             "    else if(k==='irisMode'&&cfgState&&cfgState.settings){cfgState.settings.irisMode=v;renderBaselineLabels(cfgState.settings);syncDataSetButtons(k,v);}\n" +
-            "    const o={};o[k]=v;patch(o);\n" +
+            "    const o={};o[k]=v;\n" +
+            "    if(k==='irisMode'){o.activeProfile=editProf;if(cfgState&&cfgState.settings){cfgState.settings[editProf+'IrisMode']=v;}}\n" +
+            "    patch(o);\n" +
             "  };\n" +
             "});\n" +
             "req('/api/auth').then(d=>showAuth(!!d.authenticated,!!d.pinEnabled)).catch(()=>showAuth(false,true));\n" +

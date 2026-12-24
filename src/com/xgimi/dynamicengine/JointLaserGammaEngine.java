@@ -13,10 +13,16 @@ public final class JointLaserGammaEngine {
     private static final double HYSTERESIS_DYN_IRIS = 0.038;
     private static final double HYSTERESIS_FALLBACK = 0.045;
 
-    private static final double TAU_UP_STEADY_MS = 300.0;
-    private static final double TAU_DOWN_DYN_IRIS_MS = 1150.0;
-    private static final long CUT_ACTIVE_WINDOW_MS = 650L;
-    private static final long CUT_EXIT_TAPER_MS = 200L;
+    private static final double TAU_UP_STEADY_MS = 500.0;
+    private static final double TAU_DOWN_DYN_IRIS_MS = 1750.0;
+    private static final long CUT_ACTIVE_WINDOW_MS = 1050L;
+    private static final long CUT_ENTRY_EASE_MS = 200L;
+    private static final long CUT_EXIT_TAPER_MS = 450L;
+    private static final long CUT_COOLDOWN_MS = 900L;
+    private static final long DISSOLVE_WINDOW_MS = 1100L;
+    private static final double DISSOLVE_MAX_BLEND = 0.45;
+    private static final double VEL_TAU_STEADY_MS = 140.0;
+    private static final double VEL_TAU_CUT_MS = 65.0;
 
     // Optional ANSI optical scatter guard constants
     private static final double SCOTOPIC_TARGET_NITS = 0.00070;
@@ -68,17 +74,17 @@ public final class JointLaserGammaEngine {
     }
 
     private static final SpeedProfile PROFILE_LOW = new SpeedProfile(
-            450.0, 1350.0, 360.0, 540.0,
-            0.30, 0.15, 1.60, 1.10,
-            0.035, 0.015, 450L, 0.12);
+            700.0, 2100.0, 520.0, 780.0,
+            0.20, 0.10, 0.95, 0.65,
+            0.042, 0.018, 600L, 0.14);
     private static final SpeedProfile PROFILE_MEDIUM = new SpeedProfile(
-            300.0, 950.0, 240.0, 380.0,
-            0.45, 0.22, 3.00, 2.00,
-            0.028, 0.012, 300L, 0.08);
+            500.0, 1550.0, 360.0, 540.0,
+            0.30, 0.15, 1.65, 1.15,
+            0.035, 0.014, 450L, 0.10);
     private static final SpeedProfile PROFILE_HIGH = new SpeedProfile(
-            210.0, 700.0, 150.0, 250.0,
-            0.65, 0.32, 5.20, 3.40,
-            0.020, 0.008, 180L, 0.06);
+            320.0, 1000.0, 220.0, 340.0,
+            0.48, 0.24, 2.80, 1.90,
+            0.024, 0.010, 260L, 0.07);
 
     private static SpeedProfile profileFor(int speed) {
         switch (speed) {
@@ -95,6 +101,7 @@ public final class JointLaserGammaEngine {
         public double sceneDemandY;         // Computed linear scene demand 0..1
         public double intraSceneScatterNits;
         public boolean fastCutActive;
+        public boolean dissolveActive;
         public double varianceAntiPumpFactor;
         public boolean staticUiHold;
         public DynamicLutSolver.Result lutResult;
@@ -106,7 +113,11 @@ public final class JointLaserGammaEngine {
     // 2-frame shot cut confirmation (rejects 1-frame lightning/muzzle flashes)
     private boolean pendingCut = false;
     private int pendingCutDir = 0; // +1 brighten, -1 darken
+    private long cutStartMs = 0L;
     private long cutModeUntilMs = 0L;
+    private long lastConfirmedCutMs = -10_000L;
+    private long dissolveModeUntilMs = 0L;
+    private double logVel = 0.0;
 
     private final double[] demandRing = new double[DEMAND_RING_SIZE];
     private int demandRingPos = 0;
@@ -116,8 +127,8 @@ public final class JointLaserGammaEngine {
     private boolean configJustChanged = false;
     private double subtitleCapBlend = 0.0; // 0 = normal max gain, 1 = fully capped
 
-    // 3-frame median demand pre-filter & direction-reversal damping
-    private final double[] rawLRing = new double[3];
+    // 5-frame demand pre-filter (3-frame median normally, 5-frame trimmed mean during flicker) & reversal damping
+    private final double[] rawLRing = new double[5];
     private int rawLPos = 0;
     private int rawLCount = 0;
     private int lastMoveDir = 0;
@@ -147,7 +158,11 @@ public final class JointLaserGammaEngine {
         lastTickMs = 0L;
         pendingCut = false;
         pendingCutDir = 0;
+        cutStartMs = 0L;
         cutModeUntilMs = 0L;
+        lastConfirmedCutMs = -10_000L;
+        dissolveModeUntilMs = 0L;
+        logVel = 0.0;
         demandRingPos = 0;
         demandRingCount = 0;
         staticHoldStartMs = -1L;
@@ -168,6 +183,7 @@ public final class JointLaserGammaEngine {
         lastMoveMs = 0L;
         rawLCount = 0;
         rawLPos = 0;
+        logVel = 0.0;
         configJustChanged = true;
     }
 
@@ -299,7 +315,12 @@ public final class JointLaserGammaEngine {
         double aggr = clamp01((cfg.maxLinearGain(profile) - 2.8) / 5.2);
         double powExp = isHdr ? (0.44 + 0.23 * aggr) : (0.62 + 0.30 * aggr);
         double norm = clamp01(yDemand / yFullScale);
-        double lRaw = effectiveFloor + (1.0 - effectiveFloor) * Math.pow(norm, powExp);
+        double normEased = norm;
+        if (norm > 0.78) {
+            double t = (norm - 0.78) / 0.22;
+            normEased = 0.78 + 0.22 * (t + t * t - t * t * t);
+        }
+        double lRaw = effectiveFloor + (1.0 - effectiveFloor) * Math.pow(normEased, powExp);
         lRaw = clamp(lRaw, effectiveFloor, 1.0);
 
         // Optional ANSI intra-frame optical scatter guard (computed every frame for telemetry;
@@ -358,38 +379,62 @@ public final class JointLaserGammaEngine {
             staticHoldLatched = false;
         }
 
-        // 4. Transition Speed profile + 3-frame median demand pre-filter + 2-frame shot-cut confirmation
+        // 4. Transition Speed profile + 3-frame median / 5-frame trimmed demand pre-filter + smart cut/dissolve logic
         boolean cfgBypass = configJustChanged;
         configJustChanged = false;
         SpeedProfile spUp = profileFor(cfg.brightenSpeed);
         SpeedProfile spDown = profileFor(cfg.dimSpeed);
         pushRawL(lRaw);
-        double lFiltered = computeFilteredRawL(lRaw, m.shotCutDetected || pendingCut || (nowMs < cutModeUntilMs) || cfgBypass);
 
         double relDiffRaw = (lRaw - smoothedL) / Math.max(0.01, smoothedL);
         int dirRaw = relDiffRaw > spUp.cutMinStepRel ? 1 : (relDiffRaw < -spDown.cutMinStepRel ? -1 : 0);
 
-        if (pendingCut) {
-            if (dirRaw == pendingCutDir && dirRaw != 0) {
-                // Confirmed across 2 consecutive frames -> bounded fast cut window + reset variance/reversal state
-                cutModeUntilMs = nowMs + CUT_ACTIVE_WINDOW_MS;
+        if (m.flashReturnDetected) {
+            pendingCut = false;
+            pendingCutDir = 0;
+            cutModeUntilMs = 0L;
+            cutStartMs = 0L;
+            logVel = 0.0;
+        } else {
+            if (pendingCut) {
+                boolean cooldownOk = (nowMs - lastConfirmedCutMs) >= CUT_COOLDOWN_MS || Math.abs(relDiffRaw) >= 0.35;
+                if (!m.shotCutDetected && dirRaw == pendingCutDir && dirRaw != 0 && cooldownOk) {
+                    // Confirmed stable frame -> smooth eased cut window + reset variance/reversal state
+                    cutStartMs = nowMs - Math.min(80L, Math.round(dtMs));
+                    cutModeUntilMs = nowMs + CUT_ACTIVE_WINDOW_MS;
+                    lastConfirmedCutMs = nowMs;
+                    dissolveModeUntilMs = 0L;
+                    demandRingCount = 0;
+                    demandRingPos = 0;
+                    lastMoveDir = 0;
+                    lastMoveMs = 0L;
+                    seedRawLRing(lRaw);
+                }
+                pendingCut = false;
+                pendingCutDir = 0;
+            }
+            if (m.shotCutDetected && dirRaw != 0) {
+                pendingCut = true;
+                pendingCutDir = dirRaw;
+            }
+        }
+
+        if ((m.dissolveActive || m.dissolveEnded) && nowMs >= cutModeUntilMs) {
+            dissolveModeUntilMs = Math.max(dissolveModeUntilMs, nowMs + DISSOLVE_WINDOW_MS);
+            if (m.dissolveEnded) {
                 demandRingCount = 0;
                 demandRingPos = 0;
                 lastMoveDir = 0;
                 lastMoveMs = 0L;
-                seedRawLRing(lRaw);
             }
-            pendingCut = false;
-            pendingCutDir = 0;
-        }
-        if (m.shotCutDetected && dirRaw != 0) {
-            pendingCut = true;
-            pendingCutDir = dirRaw;
         }
 
         pushDemand(yDemand);
         double antiPump = computeVarianceAntiPump();
         double cutBlend = cutBlendAt(nowMs);
+        double effectiveBlend = transitionBlendAt(nowMs);
+        double lFiltered = computeFilteredRawL(lRaw,
+                m.shotCutDetected || pendingCut || (nowMs < cutModeUntilMs) || cfgBypass, antiPump);
         double lTargetEval = (cutBlend > 0.0 || pendingCut) ? lRaw : lFiltered;
         SpeedProfile sp = (lTargetEval >= smoothedL) ? spUp : spDown;
         // Adaptive hysteresis deadband (kept active with smaller cutHyst even inside cut window)
@@ -397,7 +442,7 @@ public final class JointLaserGammaEngine {
         if (dynIris) baseHyst = Math.max(baseHyst, HYSTERESIS_DYN_IRIS);
         if (!m.preLutCapture) baseHyst = Math.max(baseHyst, HYSTERESIS_FALLBACK);
         double steadyHyst = baseHyst + 0.020 * antiPump;
-        double effectiveHyst = steadyHyst + cutBlend * (sp.cutHyst - steadyHyst);
+        double effectiveHyst = steadyHyst + effectiveBlend * (sp.cutHyst - steadyHyst);
 
         double relDiff = (lTargetEval - smoothedL) / Math.max(0.01, smoothedL);
         double lEffectiveTarget = lTargetEval;
@@ -406,11 +451,11 @@ public final class JointLaserGammaEngine {
         } else if (!pendingCut && Math.abs(relDiff) < effectiveHyst
                 && lTargetEval < 0.995 && lTargetEval > effectiveFloor + 0.002) {
             lEffectiveTarget = smoothedL;
-        } else if (cutBlend <= 0.0 && !pendingCut && lastMoveDir != 0) {
+        } else if (effectiveBlend <= 0.0 && !pendingCut && lastMoveDir != 0) {
             int reqDir = (lTargetEval > smoothedL) ? 1 : (lTargetEval < smoothedL ? -1 : 0);
             if (reqDir == -lastMoveDir
                     && (nowMs - lastMoveMs) < sp.reversalHoldMs
-                    && Math.abs(relDiff) < effectiveHyst * 2.0
+                    && Math.abs(relDiff) < effectiveHyst * 3.0
                     && lTargetEval < 0.995 && lTargetEval > effectiveFloor + 0.002) {
                 lEffectiveTarget = smoothedL;
             }
@@ -453,32 +498,70 @@ public final class JointLaserGammaEngine {
         return rampResult(nowMs);
     }
 
+    private static double smoothstep(double u) {
+        double c = clamp01(u);
+        return c * c * (3.0 - 2.0 * c);
+    }
+
     private double cutBlendAt(long nowMs) {
+        if (nowMs >= cutModeUntilMs || cutModeUntilMs <= cutStartMs) return 0.0;
         long remMs = cutModeUntilMs - nowMs;
+        long elapsedMs = Math.max(0L, nowMs - cutStartMs);
+        double inFactor = (elapsedMs >= CUT_ENTRY_EASE_MS)
+                ? 1.0
+                : (0.30 + 0.70 * smoothstep((double) elapsedMs / (double) CUT_ENTRY_EASE_MS));
+        double outFactor = (remMs >= CUT_EXIT_TAPER_MS)
+                ? 1.0
+                : smoothstep((double) remMs / (double) CUT_EXIT_TAPER_MS);
+        return Math.min(inFactor, outFactor);
+    }
+
+    private double dissolveBlendAt(long nowMs) {
+        long remMs = dissolveModeUntilMs - nowMs;
         if (remMs <= 0L) return 0.0;
-        return (remMs >= CUT_EXIT_TAPER_MS) ? 1.0 : ((double) remMs / (double) CUT_EXIT_TAPER_MS);
+        return DISSOLVE_MAX_BLEND * smoothstep(Math.min(1.0, (double) remMs / 500.0));
+    }
+
+    private double transitionBlendAt(long nowMs) {
+        return Math.max(cutBlendAt(nowMs), dissolveBlendAt(nowMs));
     }
 
     private void slew(long nowMs, double dtMs) {
-        if (rampStaticHold || Math.abs(rampTarget - smoothedL) <= 1e-4) return;
-        double cutBlend = cutBlendAt(nowMs);
+        if (rampStaticHold || Math.abs(rampTarget - smoothedL) <= 1e-4) {
+            logVel = 0.0;
+            return;
+        }
+        if (dtMs <= 0.0) return;
+        double blend = transitionBlendAt(nowMs);
         double prevSmoothed = smoothedL;
         boolean goingUp = rampTarget > smoothedL;
         SpeedProfile sp = profileFor(goingUp ? rampCfg.brightenSpeed : rampCfg.dimSpeed);
         double steadyTauDown = rampDynIris ? Math.max(sp.steadyTauDown, TAU_DOWN_DYN_IRIS_MS) : sp.steadyTauDown;
-        double tauUp = (sp.steadyTauUp + 440.0 * rampAntiPump * (1.0 - cutBlend)) * (1.0 - cutBlend)
-                + sp.cutTauUp * cutBlend;
-        double tauDown = (steadyTauDown + 1600.0 * rampAntiPump * (1.0 - cutBlend)) * (1.0 - cutBlend)
-                + sp.cutTauDown * cutBlend;
+        double tauUp = (sp.steadyTauUp + 440.0 * rampAntiPump * (1.0 - blend)) * (1.0 - blend)
+                + sp.cutTauUp * blend;
+        double tauDown = (steadyTauDown + 1600.0 * rampAntiPump * (1.0 - blend)) * (1.0 - blend)
+                + sp.cutTauDown * blend;
         double tau = goingUp ? tauUp : tauDown;
         double alpha = 1.0 - Math.exp(-dtMs / tau);
         double logCur = Math.log(Math.max(0.003, smoothedL));
         double logTgt = Math.log(Math.max(0.003, rampTarget));
-        double deltaLog = alpha * (logTgt - logCur);
-        double maxLogUp = sp.steadyCapUp + cutBlend * (sp.cutCapUp - sp.steadyCapUp);
-        double maxLogDown = sp.steadyCapDown + cutBlend * (sp.cutCapDown - sp.steadyCapDown);
+        double maxLogUp = sp.steadyCapUp + blend * (sp.cutCapUp - sp.steadyCapUp);
+        double maxLogDown = sp.steadyCapDown + blend * (sp.cutCapDown - sp.steadyCapDown);
         double dtSec = dtMs / 1000.0;
-        deltaLog = clamp(deltaLog, -maxLogDown * dtSec, maxLogUp * dtSec);
+        double desiredDelta = alpha * (logTgt - logCur);
+        double desiredVel = clamp(desiredDelta / dtSec, -maxLogDown, maxLogUp);
+        if ((logTgt > logCur && logVel < 0.0) || (logTgt < logCur && logVel > 0.0)) {
+            logVel = 0.0;
+        }
+        double velTau = VEL_TAU_STEADY_MS * (1.0 - blend) + VEL_TAU_CUT_MS * blend;
+        double velAlpha = 1.0 - Math.exp(-dtMs / velTau);
+        logVel = clamp(logVel + velAlpha * (desiredVel - logVel), -maxLogDown, maxLogUp);
+        double deltaLog = logVel * dtSec;
+        if (logTgt > logCur) {
+            deltaLog = clamp(deltaLog, 0.0, logTgt - logCur);
+        } else {
+            deltaLog = clamp(deltaLog, logTgt - logCur, 0.0);
+        }
         smoothedL = clamp(Math.exp(logCur + deltaLog), rampFloor, 1.0);
         if (Math.abs((smoothedL - prevSmoothed) / Math.max(0.01, prevSmoothed)) > 0.002) {
             lastMoveDir = (smoothedL > prevSmoothed) ? 1 : -1;
@@ -487,8 +570,10 @@ public final class JointLaserGammaEngine {
     }
 
     private StepResult rampResult(long nowMs) {
-        return buildResult(rampRawL, smoothedL, rampDemandY, rampScatterNits, nowMs < cutModeUntilMs, rampAntiPump,
+        StepResult res = buildResult(rampRawL, smoothedL, rampDemandY, rampScatterNits, nowMs < cutModeUntilMs, rampAntiPump,
                 subtitleCapBlend, rampStaticHold, rampDynIris, rampCeiling, rampFloorLaser, rampHdr, rampHdrType, rampCfg);
+        res.dissolveActive = (nowMs < dissolveModeUntilMs && nowMs >= cutModeUntilMs);
+        return res;
     }
     private void advanceSubtitleCap(boolean subtitleOnlyBlack, double dtMs) {
         subtitleCapBlend = clamp01(subtitleCapBlend
@@ -497,24 +582,43 @@ public final class JointLaserGammaEngine {
 
     private void pushRawL(double lRaw) {
         rawLRing[rawLPos] = lRaw;
-        rawLPos = (rawLPos + 1) % 3;
-        if (rawLCount < 3) {
+        rawLPos = (rawLPos + 1) % rawLRing.length;
+        if (rawLCount < rawLRing.length) {
             rawLCount++;
         }
     }
 
     private void seedRawLRing(double lRaw) {
-        rawLRing[0] = lRaw;
-        rawLRing[1] = lRaw;
-        rawLRing[2] = lRaw;
+        for (int i = 0; i < rawLRing.length; i++) {
+            rawLRing[i] = lRaw;
+        }
         rawLPos = 0;
-        rawLCount = 3;
+        rawLCount = rawLRing.length;
     }
 
-    private double computeFilteredRawL(double lRaw, boolean bypassMedian) {
+    private double computeFilteredRawL(double lRaw, boolean bypassMedian, double antiPump) {
         if (bypassMedian || rawLCount <= 1) return lRaw;
-        if (rawLCount == 2) return 0.5 * (rawLRing[0] + rawLRing[1]);
-        double a = rawLRing[0], b = rawLRing[1], c = rawLRing[2];
+        if (rawLCount == 2) {
+            int i0 = (rawLPos - 1 + rawLRing.length) % rawLRing.length;
+            int i1 = (rawLPos - 2 + rawLRing.length) % rawLRing.length;
+            return 0.5 * (rawLRing[i0] + rawLRing[i1]);
+        }
+        if (antiPump > 0.25 && rawLCount >= 5) {
+            double sum = 0.0;
+            double minV = Double.POSITIVE_INFINITY;
+            double maxV = Double.NEGATIVE_INFINITY;
+            for (int i = 0; i < 5; i++) {
+                double v = rawLRing[i];
+                sum += v;
+                if (v < minV) minV = v;
+                if (v > maxV) maxV = v;
+            }
+            return (sum - minV - maxV) / 3.0;
+        }
+        int i0 = (rawLPos - 1 + rawLRing.length) % rawLRing.length;
+        int i1 = (rawLPos - 2 + rawLRing.length) % rawLRing.length;
+        int i2 = (rawLPos - 3 + rawLRing.length) % rawLRing.length;
+        double a = rawLRing[i0], b = rawLRing[i1], c = rawLRing[i2];
         if (a > b) { double t = a; a = b; b = t; }
         if (b > c) { double t = b; b = c; c = t; }
         if (a > b) { b = a; }

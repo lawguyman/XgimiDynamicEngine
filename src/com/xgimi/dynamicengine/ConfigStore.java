@@ -228,6 +228,11 @@ public final class ConfigStore {
     private static final String KEY_BLOCK_NATIVE_DBLE = "block_native_dble";
     private static final String KEY_OPTICAL_SCATTER_GUARD = "optical_scatter_guard_enabled";
     private static final String KEY_IRIS_MODE = "iris_mode";
+    private static final String KEY_AUTO_IRIS_PER_FORMAT = "auto_iris_per_format";
+    private static final String KEY_SDR_IRIS_MODE = "sdr_iris_mode";
+    private static final String KEY_HDR_IRIS_MODE = "hdr_iris_mode";
+    private static final String KEY_HDR10P_IRIS_MODE = "hdr10p_iris_mode";
+    private static final String KEY_DV_IRIS_MODE = "dv_iris_mode";
     private static final String KEY_NATIVE_CONTRAST_RATIO = "native_contrast_ratio";
     private static final String KEY_ANSI_CONTRAST_RATIO = "ansi_contrast_ratio";
 
@@ -328,6 +333,11 @@ public final class ConfigStore {
         // Optional ANSI optical scatter guard & Iris F-stop calibration (default OFF)
         public boolean opticalScatterGuardEnabled = false;
         public int irisMode = IRIS_F40;
+        public boolean autoIrisPerFormat = false;
+        public int sdrIrisMode = IRIS_F40;
+        public int hdrIrisMode = IRIS_F40;
+        public int hdr10pIrisMode = IRIS_F40;
+        public int dvIrisMode = IRIS_F40;
         public int nativeContrastRatio = 3900;   // 1000..20000:1
         public int ansiContrastRatio = 760;      // 150..1500:1
 
@@ -335,6 +345,25 @@ public final class ConfigStore {
             irisMode = clamp(nextIris, 0, IRIS_COUNT - 1);
             nativeContrastRatio = DEFAULT_IRIS_NATIVE_CR[irisMode];
             ansiContrastRatio = DEFAULT_IRIS_ANSI_CR[irisMode];
+        }
+
+        public int irisModeForProfile(int profile) {
+            switch (profile) {
+                case PROFILE_DOLBY_VISION: return dvIrisMode;
+                case PROFILE_HDR10_PLUS: return hdr10pIrisMode;
+                case PROFILE_HDR10: return hdrIrisMode;
+                default: return sdrIrisMode;
+            }
+        }
+
+        public void setIrisModeForProfile(int profile, int mode) {
+            int clamped = clamp(mode, 0, IRIS_COUNT - 1);
+            switch (profile) {
+                case PROFILE_DOLBY_VISION: dvIrisMode = clamped; break;
+                case PROFILE_HDR10_PLUS: hdr10pIrisMode = clamped; break;
+                case PROFILE_HDR10: hdrIrisMode = clamped; break;
+                default: sdrIrisMode = clamped; break;
+            }
         }
 
         public int lookMode(boolean isHdr) { return isHdr ? hdrLookMode : sdrLookMode; }
@@ -512,6 +541,11 @@ public final class ConfigStore {
             s.sdrLookMode = sdrLookMode;
             s.opticalScatterGuardEnabled = opticalScatterGuardEnabled;
             s.irisMode = irisMode;
+            s.autoIrisPerFormat = autoIrisPerFormat;
+            s.sdrIrisMode = sdrIrisMode;
+            s.hdrIrisMode = hdrIrisMode;
+            s.hdr10pIrisMode = hdr10pIrisMode;
+            s.dvIrisMode = dvIrisMode;
             s.nativeContrastRatio = nativeContrastRatio;
             s.ansiContrastRatio = ansiContrastRatio;
             return s;
@@ -647,6 +681,11 @@ public final class ConfigStore {
         s.blockNativeDble = prefs.getBoolean(KEY_BLOCK_NATIVE_DBLE, true);
         s.opticalScatterGuardEnabled = prefs.getBoolean(KEY_OPTICAL_SCATTER_GUARD, false);
         s.irisMode = clamp(prefs.getInt(KEY_IRIS_MODE, IRIS_F40), 0, IRIS_COUNT - 1);
+        s.autoIrisPerFormat = prefs.getBoolean(KEY_AUTO_IRIS_PER_FORMAT, false);
+        s.sdrIrisMode = clamp(prefs.getInt(KEY_SDR_IRIS_MODE, s.irisMode), 0, IRIS_COUNT - 1);
+        s.hdrIrisMode = clamp(prefs.getInt(KEY_HDR_IRIS_MODE, s.irisMode), 0, IRIS_COUNT - 1);
+        s.hdr10pIrisMode = clamp(prefs.getInt(KEY_HDR10P_IRIS_MODE, s.irisMode), 0, IRIS_COUNT - 1);
+        s.dvIrisMode = clamp(prefs.getInt(KEY_DV_IRIS_MODE, s.irisMode), 0, IRIS_COUNT - 1);
         s.nativeContrastRatio = clamp(prefs.getInt(KEY_NATIVE_CONTRAST_RATIO,
                 DEFAULT_IRIS_NATIVE_CR[s.irisMode]), NATIVE_CR_MIN, NATIVE_CR_MAX);
         s.ansiContrastRatio = clamp(prefs.getInt(KEY_ANSI_CONTRAST_RATIO,
@@ -738,6 +777,11 @@ public final class ConfigStore {
                 .putBoolean(KEY_BLOCK_NATIVE_DBLE, s.blockNativeDble)
                 .putBoolean(KEY_OPTICAL_SCATTER_GUARD, s.opticalScatterGuardEnabled)
                 .putInt(KEY_IRIS_MODE, clamp(s.irisMode, 0, IRIS_COUNT - 1))
+                .putBoolean(KEY_AUTO_IRIS_PER_FORMAT, s.autoIrisPerFormat)
+                .putInt(KEY_SDR_IRIS_MODE, clamp(s.sdrIrisMode, 0, IRIS_COUNT - 1))
+                .putInt(KEY_HDR_IRIS_MODE, clamp(s.hdrIrisMode, 0, IRIS_COUNT - 1))
+                .putInt(KEY_HDR10P_IRIS_MODE, clamp(s.hdr10pIrisMode, 0, IRIS_COUNT - 1))
+                .putInt(KEY_DV_IRIS_MODE, clamp(s.dvIrisMode, 0, IRIS_COUNT - 1))
                 .putInt(KEY_NATIVE_CONTRAST_RATIO, clamp(s.nativeContrastRatio, NATIVE_CR_MIN, NATIVE_CR_MAX))
                 .putInt(KEY_ANSI_CONTRAST_RATIO, clamp(s.ansiContrastRatio, ANSI_CR_MIN,
                         Math.min(ANSI_CR_MAX, clamp(s.nativeContrastRatio, NATIVE_CR_MIN, NATIVE_CR_MAX) - 100)))
@@ -800,6 +844,29 @@ public final class ConfigStore {
     public synchronized String presetLabel(Settings s) {
         String name = loadPresets().activeName(s);
         return name != null ? name : "Custom";
+    }
+
+    /** Cycles to the next saved Web Remote ProfilePreset slot for the active signal format (including iris & HDR10 DTM). */
+    public synchronized Settings applyNextProfilePreset(int profile) {
+        Settings cur = load();
+        ProfilePresets pp = loadProfilePresets();
+        int curSlot = pp.matchingSlot(profile, cur);
+        int nextSlot = (curSlot >= 0) ? ((curSlot + 1) % ProfilePresets.SLOT_COUNT) : 0;
+        Settings next = cur.copy();
+        pp.applySlot(profile, nextSlot, next);
+        next.setIrisModeForProfile(profile, next.irisMode);
+        save(next);
+        return next;
+    }
+
+    public synchronized String profilePresetLabel(int profile, Settings s) {
+        ProfilePresets pp = loadProfilePresets();
+        int idx = pp.matchingSlot(profile, s);
+        String irisLbl = irisModeLabel(s.irisMode);
+        if (idx >= 0) {
+            return pp.slotsFor(profile)[idx].name + " (" + irisLbl + ")";
+        }
+        return "Custom (" + irisLbl + ")";
     }
 
     public synchronized void markHardwareSessionActive(int ceilingLaser, int lumensMode, int sysLevel) {
