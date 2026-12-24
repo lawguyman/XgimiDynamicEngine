@@ -24,6 +24,78 @@ public final class DynamicLutSolver {
 
     private static final char[] IDENTITY_LUT = buildIdentityLutInternal();
 
+    /**
+     * Exact 256-entry output_TMO_nits table dumped from Titan Noir (H0063)
+     * /mnt/vendor/xgimiconfig/H0063/HDR/HDR.ini [tmo_curve] (PanelMaxLum=340.5, PanelGamma=2.2).
+     * Maps 10-bit PQ index (i*4 in 0..1020) to 10-bit panel-gamma code (0..1023).
+     * First hard-clip (0x03ff = 1023) occurs at idx=183 (PQ10=732, ~716.5 nits).
+     */
+    private static final int[] H0063_TMO_TABLE = {
+        0x0000, 0x0004, 0x0008, 0x000c, 0x000c, 0x000c, 0x0010, 0x0010, 0x0014, 0x0014, 0x0018, 0x0018, 0x0018, 0x001c, 0x001c, 0x0020,
+        0x0020, 0x0024, 0x0024, 0x0024, 0x0028, 0x0028, 0x002c, 0x002c, 0x0030, 0x0030, 0x0034, 0x0034, 0x0038, 0x0038, 0x003c, 0x0040,
+        0x0040, 0x0044, 0x0044, 0x0048, 0x0048, 0x004c, 0x0050, 0x0050, 0x0054, 0x0058, 0x0058, 0x005c, 0x0060, 0x0060, 0x0064, 0x0068,
+        0x0068, 0x006c, 0x0070, 0x0074, 0x0074, 0x0078, 0x007c, 0x0080, 0x0084, 0x0088, 0x0088, 0x008c, 0x0090, 0x0094, 0x0098, 0x009c,
+        0x00a0, 0x00a4, 0x00a8, 0x00ad, 0x00b1, 0x00b5, 0x00b9, 0x00bd, 0x00c1, 0x00c5, 0x00c9, 0x00cd, 0x00d1, 0x00d5, 0x00dd, 0x00e1,
+        0x00e5, 0x00e9, 0x00ed, 0x00f5, 0x00f9, 0x00fd, 0x0105, 0x0109, 0x010d, 0x0115, 0x0119, 0x011d, 0x0125, 0x0129, 0x0131, 0x0135,
+        0x013d, 0x0141, 0x0149, 0x0151, 0x0155, 0x015d, 0x0165, 0x0169, 0x0171, 0x0179, 0x017d, 0x0185, 0x018d, 0x0195, 0x019d, 0x01a5,
+        0x01ad, 0x01b5, 0x01bd, 0x01c5, 0x01cd, 0x01d5, 0x01dd, 0x01e5, 0x01ed, 0x01f9, 0x0202, 0x020a, 0x0216, 0x021e, 0x0226, 0x0232,
+        0x023a, 0x0246, 0x024e, 0x025a, 0x0266, 0x026e, 0x027a, 0x0286, 0x028e, 0x029a, 0x02a6, 0x02b2, 0x02be, 0x02ca, 0x02d6, 0x02e2,
+        0x02ee, 0x02fe, 0x030a, 0x0316, 0x0322, 0x0332, 0x033e, 0x034a, 0x0357, 0x0363, 0x036b, 0x0377, 0x0383, 0x038b, 0x0393, 0x039b,
+        0x03a3, 0x03ab, 0x03b3, 0x03bb, 0x03c3, 0x03c7, 0x03cf, 0x03d3, 0x03d7, 0x03db, 0x03df, 0x03e3, 0x03e7, 0x03eb, 0x03ef, 0x03f3,
+        0x03f3, 0x03f7, 0x03f7, 0x03fb, 0x03fb, 0x03fb, 0x03fb, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff,
+        0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff,
+        0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff,
+        0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff,
+        0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff, 0x03ff
+    };
+    private static final int H0063_FIRST_CLIP_IDX = 183;
+    private static final double[] H0063_INV_ORIG_NITS = buildH0063InverseNitsTable();
+
+    public static int h0063StockTmoCode(int pqIdx) {
+        return H0063_TMO_TABLE[ConfigStore.clamp(pqIdx, 0, LUT_SIZE - 1)];
+    }
+
+    public static double h0063PanelCodeToOrigNits(int idx) {
+        return H0063_INV_ORIG_NITS[ConfigStore.clamp(idx, 0, LUT_SIZE - 1)];
+    }
+
+    private static double[] buildH0063InverseNitsTable() {
+        double[] knIdx = new double[LUT_SIZE];
+        double[] knD = new double[LUT_SIZE];
+        int knCount = 0;
+        int i = 0;
+        while (i < LUT_SIZE) {
+            int val = H0063_TMO_TABLE[i];
+            int j = i;
+            while (j + 1 < LUT_SIZE && H0063_TMO_TABLE[j + 1] == val) j++;
+            double midIdx = (val >= 0x03ff) ? (double) H0063_FIRST_CLIP_IDX : 0.5 * (i + j);
+            knIdx[knCount] = midIdx;
+            knD[knCount] = val / 1023.0;
+            knCount++;
+            if (val >= 0x03ff) break;
+            i = j + 1;
+        }
+        double maxClipNits = VssLumaCapture.pqCodeToNits((H0063_FIRST_CLIP_IDX * 4.0) / 1023.0);
+        double[] out = new double[LUT_SIZE];
+        out[0] = 0.0;
+        int k = 0;
+        for (int p = 1; p < LUT_SIZE - 1; p++) {
+            double d = p / 255.0;
+            while (k + 1 < knCount && knD[k + 1] < d) k++;
+            if (k + 1 >= knCount) {
+                out[p] = maxClipNits;
+            } else {
+                double span = knD[k + 1] - knD[k];
+                double f = (span > 1e-9) ? clamp((d - knD[k]) / span, 0.0, 1.0) : 0.0;
+                double pqIdx = knIdx[k] + f * (knIdx[k + 1] - knIdx[k]);
+                out[p] = VssLumaCapture.pqCodeToNits((pqIdx * 4.0) / 1023.0);
+            }
+            if (out[p] < out[p - 1]) out[p] = out[p - 1];
+        }
+        out[LUT_SIZE - 1] = maxClipNits;
+        return out;
+    }
+
     private DynamicLutSolver() {}
 
     public static final class Result {
@@ -243,6 +315,79 @@ public final class DynamicLutSolver {
             int toeMode,
             boolean isDynamicHdr
     ) {
+        return solve(opticalLevelL, compEnabled, maxLinearGain, kneeNorm, shadowExpand,
+                isHdr, lowEndLutLiftPct, sdrLutMode, kneeMode, manualKneeInputNorm,
+                measuredPeakNits, toeMode, isDynamicHdr, false);
+    }
+
+    /**
+     * Solves the exact 256-point 12-bit LUT with optional Dolby Vision / HDR10+ / Native DTM
+     * highlight protection and optional H0063 ST.2084 inverse EOTF tracking (0..716.5 nits).
+     */
+    /**
+     * Smooth, strictly monotonic midtone anchor & highlight roll-off curve for XGIMI Native DTM mode.
+     * - midtonePct (-20..+20): peaks at x=0.556; negative pulls lifted midtones down, positive lifts (2x range).
+     * - highlightPct (-20..+20): Mobius rational bias on (0.51, 1.0); negative softens roll-off, positive adds punch.
+     */
+    public static double applyNativeDtmShaping(double x, int midtonePct, int highlightPct) {
+        double y = clamp(x, 0.0, 1.0);
+        if (midtonePct != 0 && y > 0.0 && y < 1.0) {
+            double cMid = (ConfigStore.clamp(midtonePct, ConfigStore.LOW_END_LUT_MIN, ConfigStore.LOW_END_LUT_MAX) / 20.0) * 1.45;
+            y = clamp(y + cMid * Math.pow(y, 1.5) * Math.pow(1.0 - y, 1.2), 0.0, 1.0);
+        }
+        if (highlightPct != 0 && y > 0.51 && y < 1.0) {
+            double h = clamp((y - 0.51) / 0.49, 0.0, 1.0);
+            double p = ConfigStore.clamp(highlightPct, ConfigStore.LOW_END_LUT_MIN, ConfigStore.LOW_END_LUT_MAX) / 20.0;
+            double alpha = Math.pow(2.8, -p);
+            double hOut = h / (h + (1.0 - h) * alpha);
+            y = clamp(0.51 + 0.49 * hOut, 0.0, 1.0);
+        }
+        return y;
+    }
+
+    public static Result solve(
+            double opticalLevelL,
+            boolean compEnabled,
+            double maxLinearGain,
+            double kneeNorm,
+            int shadowExpand,
+            boolean isHdr,
+            int lowEndLutLiftPct,
+            int sdrLutMode,
+            int kneeMode,
+            double manualKneeInputNorm,
+            int measuredPeakNits,
+            int toeMode,
+            boolean isDynamicHdr,
+            boolean st2084Track
+    ) {
+        return solve(opticalLevelL, compEnabled, maxLinearGain, kneeNorm, shadowExpand,
+                isHdr, lowEndLutLiftPct, sdrLutMode, kneeMode, manualKneeInputNorm,
+                measuredPeakNits, toeMode, isDynamicHdr, st2084Track, 0, 0);
+    }
+
+    /**
+     * Solves the exact 256-point 12-bit LUT with optional Native DTM midtone anchor &
+     * highlight roll-off shaping (-20..+20 each) on top of dynamic HDR profiles.
+     */
+    public static Result solve(
+            double opticalLevelL,
+            boolean compEnabled,
+            double maxLinearGain,
+            double kneeNorm,
+            int shadowExpand,
+            boolean isHdr,
+            int lowEndLutLiftPct,
+            int sdrLutMode,
+            int kneeMode,
+            double manualKneeInputNorm,
+            int measuredPeakNits,
+            int toeMode,
+            boolean isDynamicHdr,
+            boolean st2084Track,
+            int nativeDtmMidtonePct,
+            int nativeDtmHighlightPct
+    ) {
         double safeL = clamp(opticalLevelL, 0.003, 1.0);
         double safeMaxGain = clamp(maxLinearGain, 1.0, 12.0);
         double knee = clamp(kneeNorm, 0.50, 0.92);
@@ -259,7 +404,58 @@ public final class DynamicLutSolver {
         double lowLiftCoeff = (safeLowLift / 20.0) * 0.65 * toeScale;
 
         double linearGain = Math.min(safeMaxGain, 1.0 / safeL);
-        if (linearGain < 1.001 && shadowExpand == ConfigStore.SHADOW_OFF && Math.abs(lowLiftCoeff) < 1e-4) {
+        boolean useSt2084 = isHdr && !isDynamicHdr && st2084Track;
+        if (useSt2084) {
+            double pRef = clamp((double) measuredPeakNits, 100.0, 340.5);
+            double effL = 1.0 / Math.max(1.0, linearGain);
+            double maxOrigNits = H0063_INV_ORIG_NITS[LUT_SIZE - 1];
+            double uMax = Math.pow(maxOrigNits / Math.max(1e-6, pRef * effL), 1.0 / PANEL_GAMMA);
+            if (kneeMode == ConfigStore.KNEE_MODE_MANUAL_INPUT) {
+                double xIn = clamp(manualKneeInputNorm, 0.25, 0.85);
+                double nAtX = Math.min(maxOrigNits, VssLumaCapture.pqCodeToNits(xIn));
+                double uAtX = (nAtX > 0.0) ? Math.pow(nAtX / Math.max(1e-6, pRef * effL), 1.0 / PANEL_GAMMA) : 0.25;
+                knee = clamp(uAtX, 0.25, 0.92);
+            } else if (uMax > 1.35) {
+                double df = clamp((uMax - 1.35) / 1.40, 0.0, 1.0);
+                knee = clamp(knee - 0.12 * df, 0.48, knee);
+            }
+
+            char[] lut = new char[LUT_SIZE];
+            lut[0] = 0;
+            for (int i = 1; i < LUT_SIZE - 1; i++) {
+                double origNits = H0063_INV_ORIG_NITS[i];
+                double u = (origNits > 0.0) ? Math.pow(origNits / Math.max(1e-6, pRef * effL), 1.0 / PANEL_GAMMA) : 0.0;
+                if (Math.abs(lowLiftCoeff) > 1e-5 && u > 0.0) {
+                    double uClamped = clamp(u, 0.0, 1.0);
+                    double toeEnv = uClamped * Math.exp(-Math.pow(uClamped / 0.09, 1.35));
+                    u = Math.max(0.0, u + lowLiftCoeff * toeEnv);
+                }
+                double y;
+                if (uMax <= 1.0005 || u <= knee) {
+                    y = clamp(u, 0.0, 1.0);
+                } else {
+                    double spanIn = uMax - knee;
+                    double spanOut = 1.0 - knee;
+                    double t = clamp((u - knee) / spanIn, 0.0, 1.0);
+                    double m = spanIn / spanOut;
+                    y = knee + spanOut * ((m * t) / (1.0 + (m - 1.0) * t));
+                }
+                int q = (int) Math.round(clamp(y, 0.0, 1.0) * MAX_LUT_VAL);
+                if (q < lut[i - 1]) q = lut[i - 1];
+                if (q > MAX_LUT_VAL) q = MAX_LUT_VAL;
+                lut[i] = (char) q;
+            }
+            lut[LUT_SIZE - 1] = MAX_LUT_VAL;
+            for (int i = LUT_SIZE - 2; i >= 1; i--) {
+                if (lut[i] > lut[i + 1]) lut[i] = lut[i + 1];
+            }
+            return new Result(lut, safeL, linearGain, uMax, knee, false);
+        }
+
+        boolean useNativeDtmShape = isHdr && isDynamicHdr
+                && (nativeDtmMidtonePct != 0 || nativeDtmHighlightPct != 0);
+        if (linearGain < 1.001 && shadowExpand == ConfigStore.SHADOW_OFF
+                && Math.abs(lowLiftCoeff) < 1e-4 && !useNativeDtmShape) {
             return new Result(buildIdentityLut(), safeL, 1.0, 1.0, 1.0, true);
         }
 
@@ -293,7 +489,7 @@ public final class DynamicLutSolver {
 
         double shadowCoeff = shadowStrengthFactor(shadowExpand) * clamp((1.0 - safeL) * 2.0, 0.0, 1.0);
         if ((!useDynGamma && s < 1.001 || useDynGamma && gammaExp >= 0.999)
-                && shadowCoeff < 1e-4 && Math.abs(lowLiftCoeff) < 1e-4) {
+                && shadowCoeff < 1e-4 && Math.abs(lowLiftCoeff) < 1e-4 && !useNativeDtmShape) {
             return new Result(buildIdentityLut(), safeL, 1.0, 1.0, 1.0, true);
         }
 
@@ -318,6 +514,9 @@ public final class DynamicLutSolver {
                 xShaped += lowLiftCoeff * toeEnv;
             }
             xShaped = clamp(xShaped, 0.0, 1.0);
+            if (useNativeDtmShape) {
+                xShaped = applyNativeDtmShaping(xShaped, nativeDtmMidtonePct, nativeDtmHighlightPct);
+            }
 
             double y;
             if (useDynGamma) {

@@ -585,6 +585,15 @@ public final class JointLaserGammaEngine {
             }
         }
 
+        boolean effectiveDynHdr = XgimiHardwareBridge.isDynamicHdrFormat(hdrType)
+                || (profile == ConfigStore.PROFILE_HDR10 && cfg.hdr10UseNativeDtm);
+        boolean st2084Track = (profile == ConfigStore.PROFILE_HDR10
+                && !cfg.hdr10UseNativeDtm && cfg.hdr10St2084TrackEnabled);
+        int dtmMid = (profile == ConfigStore.PROFILE_HDR10 && cfg.hdr10UseNativeDtm)
+                ? cfg.hdr10NativeDtmMidtonePct : 0;
+        int dtmHi = (profile == ConfigStore.PROFILE_HDR10 && cfg.hdr10UseNativeDtm)
+                ? cfg.hdr10NativeDtmHighlightPct : 0;
+
         DynamicLutSolver.Result lutRes = DynamicLutSolver.solve(
                 appliedL,
                 cfg.lutCompEnabled(profile),
@@ -598,7 +607,10 @@ public final class JointLaserGammaEngine {
                 cfg.manualKneeInputPct(profile) / 100.0,
                 cfg.measuredPeakNits,
                 cfg.toeMode(profile),
-                XgimiHardwareBridge.isDynamicHdrFormat(hdrType)
+                effectiveDynHdr,
+                st2084Track,
+                dtmMid,
+                dtmHi
         );
 
         StepResult out = new StepResult();

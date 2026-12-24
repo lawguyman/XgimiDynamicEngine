@@ -231,7 +231,8 @@ public final class DynamicEngineService extends Service {
                                 : XgimiHardwareBridge.DBLE_TYPE_OFF);
                     }
                     if (b.isTvReady()) {
-                        b.setHdrDyToneEnabled(stockOn);
+                        boolean wantDtm = stockOn || configStore.load().hdr10UseNativeDtm;
+                        b.setHdrDyToneEnabled(wantDtm);
                     }
                     TelemetrySnapshot prev = TELEMETRY.get();
                     TelemetrySnapshot next = new TelemetrySnapshot();
@@ -273,6 +274,28 @@ public final class DynamicEngineService extends Service {
                 tmp.disconnect();
             }
         }, "DynEngineDvTmax");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void applyHardwareHdrDtmAsync(final boolean enableDtm) {
+        if (bypassActive) return;
+        Thread t = new Thread(() -> {
+            XgimiHardwareBridge cur = bridge;
+            if (cur != null && cur.isTvReady()) {
+                cur.setHdrDyToneEnabled(enableDtm);
+                return;
+            }
+            XgimiHardwareBridge tmp = new XgimiHardwareBridge();
+            try {
+                tmp.connect();
+                if (tmp.isTvReady()) {
+                    tmp.setHdrDyToneEnabled(enableDtm);
+                }
+            } finally {
+                tmp.disconnect();
+            }
+        }, "DynEngineHdrDtm");
         t.setDaemon(true);
         t.start();
     }
@@ -414,6 +437,7 @@ public final class DynamicEngineService extends Service {
             boolean screenChanged = (prev == null
                     || prev.screenSizeInches != next.screenSizeInches
                     || prev.screenGainPct != next.screenGainPct);
+            boolean dtmChanged = (prev == null || prev.hdr10UseNativeDtm != next.hdr10UseNativeDtm);
             configStore.save(next);
             activeSettings = next;
             CONFIG_REVISION++;
@@ -422,6 +446,9 @@ public final class DynamicEngineService extends Service {
             }
             if (screenChanged) {
                 applyHardwareDolbyTmaxAsync(next.screenSizeInches, next.screenGainPct);
+            }
+            if (dtmChanged && !bypassActive) {
+                applyHardwareHdrDtmAsync(next.hdr10UseNativeDtm);
             }
             mainHandler.post(() -> applyConfigState(next));
         }
@@ -898,8 +925,9 @@ public final class DynamicEngineService extends Service {
             nativeDbleType = checkAndSuppressNativeDble(
                     initCfg == null || initCfg.blockNativeDble,
                     SystemClock.elapsedRealtime());
-            if (bridge.isTvReady() && hdrDyTone > 0) {
-                bridge.setHdrDyToneEnabled(false);
+            boolean wantDtm = initCfg != null && initCfg.hdr10UseNativeDtm;
+            if (bridge.isTvReady() && (hdrDyTone > 0) != wantDtm) {
+                bridge.setHdrDyToneEnabled(wantDtm);
                 hdrDyTone = bridge.getHdrDyToneStatus();
             }
         }
@@ -993,8 +1021,9 @@ public final class DynamicEngineService extends Service {
                             }
                         } else {
                             bridge.restoreIdentityLutOnly();
-                            if (bridge.isTvReady() && bridge.getHdrDyToneStatus() > 0) {
-                                bridge.setHdrDyToneEnabled(false);
+                            boolean wantDtm = cfg.hdr10UseNativeDtm;
+                            if (bridge.isTvReady() && (bridge.getHdrDyToneStatus() > 0) != wantDtm) {
+                                bridge.setHdrDyToneEnabled(wantDtm);
                             }
                         }
                         lastAppliedLaser = -1;
@@ -1201,7 +1230,7 @@ public final class DynamicEngineService extends Service {
                         bridge.setDynamicBlackType(XgimiHardwareBridge.DBLE_TYPE_OFF);
                     }
                     if (bridge.isTvReady()) {
-                        bridge.setHdrDyToneEnabled(false);
+                        bridge.setHdrDyToneEnabled(cfg.hdr10UseNativeDtm);
                     }
                     jointEngine.reset();
                     fftbEngine.reset();
@@ -1346,8 +1375,15 @@ public final class DynamicEngineService extends Service {
             snap.lutCurve65 = DynamicLutSolver.sampleLutCurve65(activeLutForSnap);
             snap.lutLow16 = DynamicLutSolver.sampleLutLow16(activeLutForSnap);
             char[] baseLut = activeLutForSnap;
+            boolean hasDtmShape = (activeProf == ConfigStore.PROFILE_HDR10 && cfg.hdr10UseNativeDtm
+                    && (cfg.hdr10NativeDtmMidtonePct != 0 || cfg.hdr10NativeDtmHighlightPct != 0));
             if (!bypassNow && !fftbTookOwnership && !fftbEngine.isLaserBlanked()
-                    && cfg.lutCompEnabled(activeProf) && cfg.lowEndLutLiftPct(activeProf) != 0) {
+                    && cfg.lutCompEnabled(activeProf)
+                    && (cfg.lowEndLutLiftPct(activeProf) != 0 || hasDtmShape)) {
+                boolean effDynHdr = XgimiHardwareBridge.isDynamicHdrFormat(hdrType)
+                        || (activeProf == ConfigStore.PROFILE_HDR10 && cfg.hdr10UseNativeDtm);
+                boolean st2084Track = (activeProf == ConfigStore.PROFILE_HDR10
+                        && !cfg.hdr10UseNativeDtm && cfg.hdr10St2084TrackEnabled);
                 baseLut = DynamicLutSolver.solve(
                         outRatio,
                         true,
@@ -1361,7 +1397,10 @@ public final class DynamicEngineService extends Service {
                         cfg.manualKneeInputPct(activeProf) / 100.0,
                         cfg.measuredPeakNits,
                         ConfigStore.TOE_MODE_CONSTANT,
-                        XgimiHardwareBridge.isDynamicHdrFormat(hdrType)
+                        effDynHdr,
+                        st2084Track,
+                        0,
+                        0
                 ).lut;
             }
             snap.baseLutCurve65 = DynamicLutSolver.sampleLutCurve65(baseLut);

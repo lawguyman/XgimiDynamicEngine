@@ -54,6 +54,10 @@ final class SettingsCodec {
         m.put("hdrManualKneeInputPct", s.hdrManualKneeInputPct);
         m.put("hdrLowEndLutLiftPct", s.hdrLowEndLutLiftPct);
         m.put("hdrToeMode", s.hdrToeMode);
+        m.put("hdr10UseNativeDtm", s.hdr10UseNativeDtm);
+        m.put("hdr10St2084TrackEnabled", s.hdr10St2084TrackEnabled);
+        m.put("hdr10NativeDtmMidtonePct", s.hdr10NativeDtmMidtonePct);
+        m.put("hdr10NativeDtmHighlightPct", s.hdr10NativeDtmHighlightPct);
         m.put("hdr10pDimmingFloor", s.hdr10pDimmingFloor);
         m.put("hdr10pDimmingStrength", s.hdr10pDimmingStrength);
         m.put("hdr10pLutCompensationEnabled", s.hdr10pLutCompensationEnabled);
@@ -330,6 +334,26 @@ final class SettingsCodec {
             Integer v = asInt(json.get("hdrToeMode"));
             if (v == null) return "Invalid hdrToeMode";
             next.hdrToeMode = ConfigStore.clamp(v, ConfigStore.TOE_MODE_CONSTANT, ConfigStore.TOE_MODE_DYNAMIC);
+        }
+        if (json.containsKey("hdr10UseNativeDtm")) {
+            Boolean v = asBool(json.get("hdr10UseNativeDtm"));
+            if (v == null) return "Invalid hdr10UseNativeDtm";
+            next.hdr10UseNativeDtm = v;
+        }
+        if (json.containsKey("hdr10St2084TrackEnabled")) {
+            Boolean v = asBool(json.get("hdr10St2084TrackEnabled"));
+            if (v == null) return "Invalid hdr10St2084TrackEnabled";
+            next.hdr10St2084TrackEnabled = v;
+        }
+        if (json.containsKey("hdr10NativeDtmMidtonePct")) {
+            Integer v = asInt(json.get("hdr10NativeDtmMidtonePct"));
+            if (v == null) return "Invalid hdr10NativeDtmMidtonePct";
+            next.hdr10NativeDtmMidtonePct = ConfigStore.clamp(v, ConfigStore.LOW_END_LUT_MIN, ConfigStore.LOW_END_LUT_MAX);
+        }
+        if (json.containsKey("hdr10NativeDtmHighlightPct")) {
+            Integer v = asInt(json.get("hdr10NativeDtmHighlightPct"));
+            if (v == null) return "Invalid hdr10NativeDtmHighlightPct";
+            next.hdr10NativeDtmHighlightPct = ConfigStore.clamp(v, ConfigStore.LOW_END_LUT_MIN, ConfigStore.LOW_END_LUT_MAX);
         }
         if (json.containsKey("hdr10pDimmingFloor")) {
             Integer v = asInt(json.get("hdr10pDimmingFloor"));

@@ -847,6 +847,10 @@ public final class WebControlServer {
         sb.append(",\"hdrManualKneeInputPct\":").append(s.hdrManualKneeInputPct);
         sb.append(",\"hdrLowEndLutLiftPct\":").append(s.hdrLowEndLutLiftPct);
         sb.append(",\"hdrToeMode\":").append(s.hdrToeMode);
+        sb.append(",\"hdr10UseNativeDtm\":").append(s.hdr10UseNativeDtm);
+        sb.append(",\"hdr10St2084TrackEnabled\":").append(s.hdr10St2084TrackEnabled);
+        sb.append(",\"hdr10NativeDtmMidtonePct\":").append(s.hdr10NativeDtmMidtonePct);
+        sb.append(",\"hdr10NativeDtmHighlightPct\":").append(s.hdr10NativeDtmHighlightPct);
         sb.append(",\"hdr10pDimmingFloor\":").append(s.hdr10pDimmingFloor);
         sb.append(",\"hdr10pDimmingStrength\":").append(s.hdr10pDimmingStrength);
         sb.append(",\"hdr10pMaxLinearGain\":").append(String.format(Locale.US, "%.2f", s.hdr10pMaxLinearGain));
@@ -1328,6 +1332,7 @@ public final class WebControlServer {
             "          <div class=\"gloss-item\"><div class=\"gloss-head\">A/B Compare: App vs Stock (DBLE &amp; Dynamic Tone Mapping) <span class=\"tier t-gen\">General</span></div><div class=\"gloss-desc\">One-tap visual comparison between this app and the projector&rsquo;s built-in dynamic processing.</div><div class=\"gloss-tip\"><b>App:</b> Engine active, native DBLE &amp; Dynamic Tone Mapping OFF. <b>Stock:</b> Engine paused, native DBLE &amp; Dynamic Tone Mapping ON. Note: Stock DBLE runs inside the FPGA, so Android cannot display Stock&rsquo;s live dimmed laser number.</div></div>\n" +
             "          <div class=\"gloss-item\"><div class=\"gloss-head\">Screen Size (100&Prime;&ndash;200&Prime;) &amp; Screen Gain (0.60&ndash;1.50) <span class=\"tier t-gen\">General</span></div><div class=\"gloss-desc\">Defines your real screen area and reflectivity so the app calculates your true peak brightness in nits and foot-Lamberts (fL), and auto-syncs straight into Dolby Vision&rsquo;s DM4 tone mapper.</div><div class=\"gloss-tip\">Bigger or lower-gain screens get gentler dimming and a higher knee; smaller or higher-gain screens get deeper dimming for OLED-like blacks.</div></div>\n" +
             "          <div class=\"gloss-item\"><div class=\"gloss-head\">Dolby Vision &amp; HDR10+ Support <span class=\"tier t-gen\">General</span></div><div class=\"gloss-desc\">Dedicated <b>HDR10+</b> and <b>Dolby Vision</b> tabs keep every format&rsquo;s Look, Toe, Knee, and 3 Preset slots completely independent from HDR10 and SDR.</div><div class=\"gloss-tip\">Dolby Vision DM4 screen size &amp; gain auto-sync from <b>General</b>, and the <b>Dolby Vision Picture Mode</b> switcher (Bright / Dark Soft / Custom) lives right at the top of the <b>Dolby Vision</b> tab.</div></div>\n" +
+            "          <div class=\"gloss-item\"><div class=\"gloss-head\">HDR10 Tone Mapping (Engine DTM vs XGIMI Native DTM) &amp; ST.2084 Track <span class=\"tier t-gen\">HDR10</span></div><div class=\"gloss-desc\">Choose between <b>Engine DTM</b> (native DTM OFF; our app handles laser dimming and highlight shoulder downstream) or <b>XGIMI Native DTM</b> (turns the projector&rsquo;s upstream DTM ON to recover 717&ndash;4,000+ nit highlights while using a gentler adaptive knee downstream).</div><div class=\"gloss-tip\">With Engine DTM selected, <b>ST.2084 Track (0&ndash;717n)</b> inverts the H0063 static curve from <code>HDR.ini</code> so 0&ndash;717 nits track true ST.2084 PQ. With XGIMI Native DTM selected, use <b>Midtone Anchor</b> (pull down DTM&rsquo;s lifted midtones) and <b>Highlight Roll-off</b> (softer vs. punchier 51%&ndash;100% shoulder) to dial in the picture.</div></div>\n" +
             "          <div class=\"gloss-item\"><div class=\"gloss-head\">Projector Iris Setting (Controls Physical Iris) <span class=\"tier t-gen\">General</span></div><div class=\"gloss-desc\">Directly moves the Titan Noir&rsquo;s motorized iris and recalculates your brightness baseline automatically: <b>f/2.0</b> (3,481 lm), <b>f/3.0</b> (3,008 lm), <b>Dynamic Iris</b> (2,900 lm), <b>f/4.0</b> (2,620 lm), <b>f/5.5</b> (1,830 lm), <b>f/7.0</b> (811 lm).</div><div class=\"gloss-tip\">Also auto-syncs if you change the iris in the projector&rsquo;s own Settings menu. Dynamic Iris coordinates a safer floor (&ge;45) and max gain (&le;4.5x).</div></div>\n" +
             "          <div class=\"gloss-item\"><div class=\"gloss-head\">Fade-to-Black (FFTB) &amp; Fade Time <span class=\"tier t-gen\">General</span></div><div class=\"gloss-desc\">Turns the laser fully off during pure black transitions for true zero-light darkness, then wakes immediately on content.</div><div class=\"gloss-tip\">Choose <b>Instant (0s)</b> for immediate blackout, or <b>Fast / Cinema / Slow</b> for a smooth fade.</div></div>\n" +
             "          <div class=\"gloss-item\"><div class=\"gloss-head\">Subtitle Mask <span class=\"tier t-gen\">General</span></div><div class=\"gloss-desc\">Ignores bright text in the bottom strip of the frame when measuring scene brightness.</div><div class=\"gloss-tip\">Stops white subtitles in dark movies from pumping the entire screen brighter and darker.</div></div>\n" +
@@ -1390,6 +1395,37 @@ public final class WebControlServer {
             "          <button data-set=\"irisMode\" data-val=\"3\">f/5.5<br><span class=\"sub\">1,830 lm</span></button>\n" +
             "          <button data-set=\"irisMode\" data-val=\"4\">f/7.0<br><span class=\"sub\">811 lm</span></button>\n" +
             "        </div>\n" +
+            "      </div>\n" +
+            "      <div id=\"hdr10ToneCard\" class=\"card hidden\">\n" +
+            "        <div class=\"label\">HDR10 Tone Mapping<span id=\"lblHdrDtmHw\" style=\"float:right;color:var(--acc);text-transform:none;letter-spacing:0;\"></span></div>\n" +
+            "        <div class=\"row\" style=\"margin-bottom:8px;\">\n" +
+            "          <button id=\"btnHdrDtmEngine\" onclick=\"patch({hdr10UseNativeDtm:false})\">Engine DTM (Our Shoulder)</button>\n" +
+            "          <button id=\"btnHdrDtmNative\" onclick=\"patch({hdr10UseNativeDtm:true})\">XGIMI Native DTM</button>\n" +
+            "        </div>\n" +
+            "        <div id=\"hdr10St2084Row\">\n" +
+            "          <div class=\"label\" style=\"margin-bottom:6px;\">HDR10 EOTF Base (0&ndash;717 nits)</div>\n" +
+            "          <div class=\"row\" style=\"margin-bottom:6px;\">\n" +
+            "            <button id=\"btnHdrEotfStock\" onclick=\"patch({hdr10St2084TrackEnabled:false})\">Stock H0063 Curve</button>\n" +
+            "            <button id=\"btnHdrEotfSt2084\" onclick=\"patch({hdr10St2084TrackEnabled:true})\">ST.2084 Track (0&ndash;717n)</button>\n" +
+            "          </div>\n" +
+            "        </div>\n" +
+            "        <div id=\"hdr10NativeDtmSliders\" class=\"hidden\" style=\"border-top:1px solid var(--border);margin-top:8px;padding-top:8px;\">\n" +
+            "          <div class=\"label\" style=\"margin-bottom:2px;\">Midtone Anchor (Counter DTM Lift) &mdash; tap value to reset</div>\n" +
+            "          <div class=\"sld-row\">\n" +
+            "            <span class=\"sub\">Darker</span>\n" +
+            "            <input id=\"dtmMidSlider\" type=\"range\" min=\"-20\" max=\"20\" step=\"1\" value=\"0\">\n" +
+            "            <span class=\"sub\">Brighter</span>\n" +
+            "            <span id=\"lblDtmMid\" class=\"sld-val\" style=\"cursor:pointer;\" onclick=\"setDtmMid(0)\" title=\"Tap to reset to 0\">0</span>\n" +
+            "          </div>\n" +
+            "          <div class=\"label\" style=\"margin-top:4px;margin-bottom:2px;\">Highlight Roll-off (51%&ndash;100%) &mdash; tap value to reset</div>\n" +
+            "          <div class=\"sld-row\">\n" +
+            "            <span class=\"sub\">Softer</span>\n" +
+            "            <input id=\"dtmHiSlider\" type=\"range\" min=\"-20\" max=\"20\" step=\"1\" value=\"0\">\n" +
+            "            <span class=\"sub\">Punchier</span>\n" +
+            "            <span id=\"lblDtmHi\" class=\"sld-val\" style=\"color:var(--amber);cursor:pointer;\" onclick=\"setDtmHi(0)\" title=\"Tap to reset to 0\">0</span>\n" +
+            "          </div>\n" +
+            "        </div>\n" +
+            "        <div id=\"lblHdr10ToneHint\" class=\"hint\" style=\"margin-bottom:0;\">Engine DTM keeps XGIMI&rsquo;s native DTM off and shapes HDR10 downstream with dynamic laser dimming and our highlight shoulder.</div>\n" +
             "      </div>\n" +
             "      <div id=\"dvModeCard\" class=\"card hidden\">\n" +
             "        <div class=\"label\">Dolby Vision Picture Mode<span id=\"lblDvTmaxProf\" style=\"float:right;color:var(--acc);text-transform:none;letter-spacing:0;\"></span></div>\n" +
@@ -1622,6 +1658,7 @@ public final class WebControlServer {
             "let cfgEpoch=0,patchInFlight=0,pinEnabled=false,pinMsgSticky=false;\n" +
             "let animLuma=new Array(64).fill(0),animPeak=new Array(64).fill(0),lastTel=null;\n" +
             "let lowEndDragging=false,lowEndTimer=null,kneeDragging=false,kneeTimer=null,sizeDragging=false,sizeTimer=null,gainDragging=false,gainTimer=null;\n" +
+            "let dtmMidDragging=false,dtmMidTimer=null,dtmHiDragging=false,dtmHiTimer=null;\n" +
             "let editProf='sdr',setupTab='global',followTv=true,eotfMode='eotf',scopeMode='hist';\n" +
             "let profilePresets=null,selectedSlot={sdr:1,hdr:1,hdr10p:1,dv:1};\n" +
             "const PROF_LIST=['sdr','hdr','hdr10p','dv'];\n" +
@@ -1874,6 +1911,27 @@ public final class WebControlServer {
             "  $('globalPane').classList.toggle('hidden',!isGlobal);\n" +
             "  $('presetsPane').classList.toggle('hidden',!isPresets);\n" +
             "  $('glossaryPane').classList.toggle('hidden',!isGloss);\n" +
+            "  const h10t=$('hdr10ToneCard');if(h10t)h10t.classList.toggle('hidden',editProf!=='hdr');\n" +
+            "  const h10Dtm=!!s.hdr10UseNativeDtm,h10St=!!s.hdr10St2084TrackEnabled;\n" +
+            "  const bDe=$('btnHdrDtmEngine'),bDn=$('btnHdrDtmNative');\n" +
+            "  if(bDe)bDe.className=!h10Dtm?'on':'';\n" +
+            "  if(bDn)bDn.className=h10Dtm?'on':'';\n" +
+            "  const stRow=$('hdr10St2084Row');if(stRow)stRow.classList.toggle('hidden',h10Dtm);\n" +
+            "  const dtmSld=$('hdr10NativeDtmSliders');if(dtmSld)dtmSld.classList.toggle('hidden',!h10Dtm);\n" +
+            "  const dMid=Number(s.hdr10NativeDtmMidtonePct||0),dHi=Number(s.hdr10NativeDtmHighlightPct||0);\n" +
+            "  if(!dtmMidDragging&&$('dtmMidSlider')){$('dtmMidSlider').value=dMid;$('lblDtmMid').textContent=fmtSigned(dMid);}\n" +
+            "  if(!dtmHiDragging&&$('dtmHiSlider')){$('dtmHiSlider').value=dHi;$('lblDtmHi').textContent=fmtSigned(dHi);}\n" +
+            "  const bEs=$('btnHdrEotfStock'),bEt=$('btnHdrEotfSt2084');\n" +
+            "  if(bEs)bEs.className=!h10St?'on':'';\n" +
+            "  if(bEt)bEt.className=h10St?'on':'';\n" +
+            "  const th=$('lblHdr10ToneHint');\n" +
+            "  if(th){\n" +
+            "    th.textContent=h10Dtm\n" +
+            "      ?'XGIMI Native DTM ON: projector handles upstream 717-4,000+ nit highlight compression while our engine runs laser dimming with a gentler adaptive knee (no double compression).'\n" +
+            "      :(h10St\n" +
+            "        ?'ST.2084 Track ON: inverts Titan Noir H0063 static HDR.ini curve so 0-717 nits track true ST.2084 PQ for your screen brightness (highlights above 717 nits clip upstream).'\n" +
+            "        :'Engine DTM (Stock H0063 curve): native DTM OFF; keeps upstream H0063 static EOTF (hard-clips at 717 nits) and adds dynamic laser dimming + highlight shoulder.');\n" +
+            "  }\n" +
             "  const dc=$('dvModeCard');if(dc)dc.classList.toggle('hidden',editProf!=='dv');\n" +
             "  const h10n=$('hdr10pNote');if(h10n)h10n.classList.toggle('hidden',editProf!=='hdr10p');\n" +
             "  const diff=(editProf!==liveProf);\n" +
@@ -1935,6 +1993,7 @@ public final class WebControlServer {
             "  const vs=$('vSigState');if(vs){vs.textContent=sig+' • '+modeStr;vs.style.color=t.bypass?'var(--amber)':(t.running?'var(--cyan)':'var(--muted)');}\n" +
             "  const vl=$('vLaser');if(vl){vl.textContent=t.bypass?('Native DBLE (Base '+(t.ceil||1000)+')'):(t.blanked?'Blackout (0%)':(t.ceil>0?(lp+'% ('+t.laser+'/'+t.ceil+')'):'--'));vl.style.color=t.bypass?'var(--amber)':'var(--acc)';}\n" +
             "  const db=dbleLabel(t.nativeDble),dt=t.hdr?dtmLabel(t.hdrDyTone):'SDR';\n" +
+            "  const dh=$('lblHdrDtmHw');if(dh)dh.textContent=(t.hdrDyTone===1||t.hdrDyTone===0)?('HW DTM: '+dtmLabel(t.hdrDyTone)):'';\n" +
             "  const vn=$('vNativeState');if(vn){vn.textContent='DBLE '+db+' • DTM '+dt;vn.style.color=(t.nativeDble===1||t.hdrDyTone===1)?'var(--amber)':'var(--acc)';}\n" +
             "  const dbBlk=(t.dbleSuppressed>0)?(' (blk '+t.dbleSuppressed+')'):'';\n" +
             "  const sb=$('lblScopeBadge');if(sb)sb.textContent=sig+' | '+(t.vssOpen?t.vssBackend:'WAIT')+(t.loopMs?(' '+t.loopMs.toFixed(0)+'ms'):'');\n" +
@@ -2007,9 +2066,6 @@ public final class WebControlServer {
             "        const tp=Math.min(1,Math.sqrt((ph[i]||0)/350));\n" +
             "        animLuma[i]=paused?ty:(animLuma[i]+0.45*(ty-animLuma[i]));\n" +
             "        animPeak[i]=paused?tp:(animPeak[i]+0.45*(tp-animPeak[i]));\n" +
-            "";
-
-    private static final String HTML_SCRIPT_2 =
             "        const bh=animLuma[i]*hh;\n" +
             "        ctx.fillStyle=grad;ctx.fillRect(hx+i*bw+0.5,hy+hh-bh,Math.max(1,bw-1.5),bh);\n" +
             "      }\n" +
@@ -2027,6 +2083,9 @@ public final class WebControlServer {
             "        const mx=hx+Math.max(0,Math.min(100,v||0))/100*hw;\n" +
             "        ctx.save();ctx.setLineDash([3,3]);ctx.strokeStyle=c;ctx.beginPath();ctx.moveTo(mx,hy);ctx.lineTo(mx,hy+hh);ctx.stroke();ctx.restore();\n" +
             "        ctx.fillStyle=c;ctx.fillText(lbl,Math.min(hx+hw-34,mx+2),hy+12+(idx%2)*11);\n" +
+            "";
+
+    private static final String HTML_SCRIPT_2 =
             "      });\n" +
             "    }\n" +
             "    ctx.fillStyle='rgba(10,15,24,0.88)';ctx.fillRect(hx,8,hw,38);\n" +
@@ -2060,6 +2119,12 @@ public final class WebControlServer {
             "  if(recorder&&recorder.state==='recording'){ctx.fillStyle='#EF4444';ctx.beginPath();ctx.arc(W-24,22,5,0,6.28);ctx.fill();}\n" +
             "}\n" +
             "const PQ_M1=2610/16384,PQ_M2=(2523/4096)*128,PQ_C1=3424/4096,PQ_C2=(2413/4096)*32,PQ_C3=(2392/4096)*32;\n" +
+            "const H0063_TMO_65=[0.0000,0.0117,0.0196,0.0235,0.0313,0.0391,0.0469,0.0547,0.0626,0.0704,0.0821,0.0938,0.1017,0.1134,0.1290,0.1408,0.1564,0.1730,0.1887,0.2043,0.2239,0.2434,0.2630,0.2864,0.3099,0.3333,0.3607,0.3881,0.4194,0.4506,0.4819,0.5220,0.5572,0.6002,0.6393,0.6862,0.7331,0.7840,0.8358,0.8788,0.9101,0.9413,0.9609,0.9765,0.9883,0.9961,1.0000,1.0000,1.0000,1.0000,1.0000,1.0000,1.0000,1.0000,1.0000,1.0000,1.0000,1.0000,1.0000,1.0000,1.0000,1.0000,1.0000,1.0000,1.0000];\n" +
+            "function h0063StockD(pqX){\n" +
+            "  const pos=Math.max(0,Math.min(63.75,(Math.max(0,Math.min(1,pqX))*1023)/16));\n" +
+            "  const i0=Math.min(63,Math.floor(pos)),f=pos-i0;\n" +
+            "  return H0063_TMO_65[i0]+f*(H0063_TMO_65[i0+1]-H0063_TMO_65[i0]);\n" +
+            "}\n" +
             "function pqNits(x){x=Math.max(0,Math.min(1,x));if(x<=0)return 0;const ep=Math.pow(x,1/PQ_M2);const num=Math.max(0,ep-PQ_C1);const den=Math.max(1e-6,PQ_C2-PQ_C3*ep);return 10000*Math.pow(num/den,1/PQ_M1);}\n" +
             "function nitsToPq(n){const l=Math.max(0,Math.min(1,n/10000));if(l<=0)return 0;const lm=Math.pow(l,PQ_M1);return Math.pow((PQ_C1+PQ_C2*lm)/(1+PQ_C3*lm),PQ_M2);}\n" +
             "function sampleLut(x,c65,low16){\n" +
@@ -2075,11 +2140,27 @@ public final class WebControlServer {
             "  const c=(liftPct/20)*0.65,toe=x*Math.exp(-Math.pow(x/0.09,1.35));\n" +
             "  return Math.max(0,Math.min(1,x+c*toe));\n" +
             "}\n" +
-            "function evalCurve(x,isHdr,peakNits,optL,c65,low16,bypass){\n" +
+            "function applyNativeDtmShaping(x,midPct,hiPct){\n" +
+            "  let y=Math.max(0,Math.min(1,x));\n" +
+            "  if(midPct&&y>0&&y<1){\n" +
+            "    const cMid=(midPct/20)*1.45;\n" +
+            "    y=Math.max(0,Math.min(1,y+cMid*Math.pow(y,1.5)*Math.pow(1-y,1.2)));\n" +
+            "  }\n" +
+            "  if(hiPct&&y>0.51&&y<1){\n" +
+            "    const h=Math.max(0,Math.min(1,(y-0.51)/0.49));\n" +
+            "    const p=hiPct/20;\n" +
+            "    const alpha=Math.pow(2.8,-p);\n" +
+            "    const hOut=h/(h+(1-h)*alpha);\n" +
+            "    y=Math.max(0,Math.min(1,0.51+0.49*hOut));\n" +
+            "  }\n" +
+            "  return y;\n" +
+            "}\n" +
+            "function evalCurve(x,isHdr,peakNits,optL,c65,low16,bypass,useH0063){\n" +
             "  if(!isHdr){const ref=Math.pow(x,2.2);if(bypass)return{ref:ref,y:ref};const o=sampleLut(x,c65,low16);return{ref:ref,y:optL*Math.pow(o,2.2)};}\n" +
             "  const pq=pqNits(x),ref=Math.min(peakNits,pq);\n" +
-            "  if(bypass)return{ref:ref,y:ref};\n" +
-            "  const d=Math.pow(Math.min(1,ref/peakNits),1/2.2),o=sampleLut(d,c65,low16);\n" +
+            "  const d=useH0063?h0063StockD(x):Math.pow(Math.min(1,ref/peakNits),1/2.2);\n" +
+            "  if(bypass)return{ref:ref,y:peakNits*Math.pow(d,2.2)};\n" +
+            "  const o=sampleLut(d,c65,low16);\n" +
             "  return{ref:ref,y:peakNits*optL*Math.pow(o,2.2)};\n" +
             "}\n" +
             "function solveShoulderOut(d,cs,effKnee){\n" +
@@ -2090,9 +2171,9 @@ public final class WebControlServer {
             "  const m=spanIn/spanOut;\n" +
             "  return effKnee+spanOut*((m*tt)/(1+(m-1)*tt));\n" +
             "}\n" +
-            "function evalPreviewCurve(x,isHdr,peakNits,optL,cs,effKnee,isDynGamma,toeVal){\n" +
+            "function evalPreviewCurve(x,isHdr,peakNits,optL,cs,effKnee,isDynGamma,toeVal,dtmMid,dtmHi){\n" +
             "  const gDyn=isDynGamma?Math.max(1.45,Math.min(2.2,2.2-Math.log(Math.max(1,Math.pow(cs,2.2)))/Math.log(1/0.18))):2.2;\n" +
-            "  const evalPanel=d=>{const dp=applyToeOnly(d,toeVal);if(isDynGamma)return Math.pow(dp,gDyn/2.2);return solveShoulderOut(dp,cs,effKnee);};\n" +
+            "  const evalPanel=d=>{let dp=applyToeOnly(d,toeVal);if(dtmMid||dtmHi)dp=applyNativeDtmShaping(dp,dtmMid,dtmHi);if(isDynGamma)return Math.pow(dp,gDyn/2.2);return solveShoulderOut(dp,cs,effKnee);};\n" +
             "  if(!isHdr){const ref=Math.pow(x,2.2),o=evalPanel(x);return{ref:ref,y:optL*Math.pow(o,2.2)};}\n" +
             "  const pq=pqNits(x),ref=Math.min(peakNits,pq),d=Math.pow(Math.min(1,ref/peakNits),1/2.2);\n" +
             "  const o=evalPanel(d);return{ref:ref,y:peakNits*optL*Math.pow(o,2.2)};\n" +
@@ -2104,7 +2185,9 @@ public final class WebControlServer {
             "  const s=(cfgState&&cfgState.settings)?cfgState.settings:{};\n" +
             "  const liveMatch=!!(t&&t.running&&liveProfileFromTel(t)===editProf);\n" +
             "  const live=liveMatch,isHdr=(editProf!=='sdr');\n" +
-            "  const isDynHdr=(editProf==='dv'||editProf==='hdr10p');\n" +
+            "  const isDynHdr=(editProf==='dv'||editProf==='hdr10p'||(editProf==='hdr'&&!!s.hdr10UseNativeDtm));\n" +
+            "  const useH0063=(editProf==='hdr'&&!s.hdr10UseNativeDtm);\n" +
+            "  const st2084Preview=(useH0063&&!!s.hdr10St2084TrackEnabled);\n" +
             "  const effMode=isHdr?'eotf':eotfMode;\n" +
             "  const bypass=live&&!!(t&&t.bypass),blank=live&&!!(t&&t.blanked);\n" +
             "  const peakNits=Math.max(15,(live?t.peakNits:s.measuredPeakNits)||170);\n" +
@@ -2194,18 +2277,36 @@ public final class WebControlServer {
             "    ctx.fillStyle='#FBBF24';ctx.fillText('KNEE '+Math.round(kneeX*100)+'%',Math.min(px+pw-60,kx+3),py+11);\n" +
             "  }\n" +
             "  const N=96,refArr=[],baseArr=[],liveArr=[];\n" +
-            "  const usePreview=(!live||lowEndDragging||kneeDragging);\n" +
+            "  const dtmMidVal=(editProf==='hdr'&&s.hdr10UseNativeDtm)?(dtmMidDragging?Number($('dtmMidSlider').value):Number(s.hdr10NativeDtmMidtonePct||0)):0;\n" +
+            "  const dtmHiVal=(editProf==='hdr'&&s.hdr10UseNativeDtm)?(dtmHiDragging?Number($('dtmHiSlider').value):Number(s.hdr10NativeDtmHighlightPct||0)):0;\n" +
+            "  const usePreview=(!live||lowEndDragging||kneeDragging||dtmMidDragging||dtmHiDragging);\n" +
             "  for(let i=0;i<=N;i++){\n" +
             "    const x=xMin+(i/N)*(xMax-xMin);\n" +
             "    let rb,bl,lv;\n" +
             "    if(!live){\n" +
             "      const xp=applyToeOnly(x,toeVal);\n" +
             "      if(!isHdr){const r=Math.pow(x,2.2),y=Math.pow(xp,2.2);rb=r;bl=r;lv=y;}\n" +
-            "      else{const pq=Math.min(peakNits,pqNits(x)),d=Math.pow(pq/peakNits,1/2.2),dp=applyToeOnly(d,toeVal);rb=pq;bl=pq;lv=peakNits*Math.pow(dp,2.2);}\n" +
+            "      else if(useH0063){\n" +
+            "        const pq=Math.min(peakNits,pqNits(x)),d=h0063StockD(x);\n" +
+            "        const stockY=peakNits*Math.pow(d,2.2);\n" +
+            "        rb=pq;bl=stockY;\n" +
+            "        if(st2084Preview){\n" +
+            "          const pRef=Math.max(100,Math.min(340.5,peakNits));\n" +
+            "          const uRaw=Math.min(716.5,pqNits(x))/pRef;\n" +
+            "          const uMax=Math.pow(716.5/pRef,1/2.2);\n" +
+            "          let u=Math.pow(Math.max(0,uRaw),1/2.2);\n" +
+            "          if(toeVal!==0&&u>0)u=applyToeOnly(Math.min(1,u),toeVal);\n" +
+            "          const yOut=solveShoulderOut(u,uMax,effKnee);\n" +
+            "          lv=peakNits*Math.pow(yOut,2.2);\n" +
+            "        }else{\n" +
+            "          lv=peakNits*Math.pow(applyToeOnly(d,toeVal),2.2);\n" +
+            "        }\n" +
+            "      }\n" +
+            "      else{const pq=Math.min(peakNits,pqNits(x)),d=Math.pow(pq/peakNits,1/2.2);let dp=applyToeOnly(d,toeVal);if(dtmMidVal||dtmHiVal)dp=applyNativeDtmShaping(dp,dtmMidVal,dtmHiVal);rb=pq;bl=pq;lv=peakNits*Math.pow(dp,2.2);}\n" +
             "    }else{\n" +
-            "      const b=evalCurve(x,isHdr,peakNits,optL,t.baseCurve,t.baseLow16,bypass);\n" +
-            "      const l=usePreview?evalPreviewCurve(x,isHdr,peakNits,optL,csLive,effKnee,isDynGamma,toeVal)\n" +
-            "        :evalCurve(x,isHdr,peakNits,optL,t.lutCurve,t.lutLow16,bypass);\n" +
+            "      const b=evalCurve(x,isHdr,peakNits,optL,t.baseCurve,t.baseLow16,bypass,useH0063);\n" +
+            "      const l=usePreview?evalPreviewCurve(x,isHdr,peakNits,optL,csLive,effKnee,isDynGamma,toeVal,dtmMidVal,dtmHiVal)\n" +
+            "        :evalCurve(x,isHdr,peakNits,optL,t.lutCurve,t.lutLow16,bypass,useH0063);\n" +
             "      rb=b.ref;bl=b.y;lv=l.y;\n" +
             "    }\n" +
             "    const mapM=(v,rf)=>{\n" +
@@ -2242,8 +2343,8 @@ public final class WebControlServer {
             "    ctx.fillText('Stock mode: FPGA DBLE & DTM active (no HAL curve readback)',px+pw/2,py+ph/2+4);\n" +
             "    ctx.textAlign='left';\n" +
             "  }\n" +
-            "  const ptY=x=>{if(!live){const r=evalCurve(x,isHdr,peakNits,1,null,null,true).ref;if(!isHdr)return Math.pow(applyToeOnly(x,toeVal),2.2);const d=applyToeOnly(Math.pow(r/peakNits,1/2.2),toeVal);return peakNits*Math.pow(d,2.2);}\n" +
-            "    return (usePreview?evalCurve(applyToeOnly(x,toeVal),isHdr,peakNits,optL,t.baseCurve,t.baseLow16,bypass):evalCurve(x,isHdr,peakNits,optL,t.lutCurve,t.lutLow16,bypass)).y;};\n" +
+            "  const ptY=x=>{if(!live){const r=evalCurve(x,isHdr,peakNits,1,null,null,true,useH0063).ref;if(!isHdr)return Math.pow(applyToeOnly(x,toeVal),2.2);const d=applyToeOnly(useH0063?h0063StockD(x):Math.pow(r/peakNits,1/2.2),toeVal);return peakNits*Math.pow(d,2.2);}\n" +
+            "    return (usePreview?evalCurve(applyToeOnly(x,toeVal),isHdr,peakNits,optL,t.baseCurve,t.baseLow16,bypass,useH0063):evalCurve(x,isHdr,peakNits,optL,t.lutCurve,t.lutLow16,bypass,useH0063)).y;};\n" +
             "  const e5=ptY(0.05),e10=ptY(0.10),e50=ptY(0.50);\n" +
             "  ctx.font='10px monospace';ctx.fillStyle='#94A3B8';\n" +
             "  const statStr=isHdr?('@10%='+e10.toFixed(2)+'n  @50%='+Math.round(e50)+'n')\n" +
@@ -2259,7 +2360,7 @@ public final class WebControlServer {
             "  try{\n" +
             "    const d=await req('/api/status');\n" +
             "    const pp=await req('/api/profile-presets');\n" +
-            "    if(ep===cfgEpoch&&patchInFlight===0&&!sizeDragging&&!gainDragging&&!lowEndDragging&&!kneeDragging){\n" +
+            "    if(ep===cfgEpoch&&patchInFlight===0&&!sizeDragging&&!gainDragging&&!lowEndDragging&&!kneeDragging&&!dtmMidDragging&&!dtmHiDragging){\n" +
             "      profilePresets=pp;\n" +
             "      renderCfg(d);\n" +
             "    }\n" +
@@ -2288,6 +2389,8 @@ public final class WebControlServer {
             "}\n" +
             "function toggleLut(p){if(!cfgState)return;const k=p+'LutCompensationEnabled';const o={};o[k]=!cfgState.settings[k];patch(o);}\n" +
             "function setLowEnd(v){$('lowEndSlider').value=v;$('lblLowEnd').textContent=fmtSigned(v);const o={};o[pKey('LowEndLutLiftPct')]=v;patch(o);}\n" +
+            "function setDtmMid(v){$('dtmMidSlider').value=v;$('lblDtmMid').textContent=fmtSigned(v);patch({hdr10NativeDtmMidtonePct:v});}\n" +
+            "function setDtmHi(v){$('dtmHiSlider').value=v;$('lblDtmHi').textContent=fmtSigned(v);patch({hdr10NativeDtmHighlightPct:v});}\n" +
             "function kneePatchKey(){const m=(cfgState&&cfgState.settings)?Number(cfgState.settings[pKey('KneeMode')]||0):0;return pKey(m===1?'ManualKneeInputPct':'HighlightKneePct');}\n" +
             "function resetKnee(){const m=(cfgState&&cfgState.settings)?Number(cfgState.settings[pKey('KneeMode')]||0):0;const v=m===1?50:75;$('kneeSlider').value=v;$('lblKnee').textContent=v+'%';const o={};o[kneePatchKey()]=v;patch(o);}\n" +
             "function resetRgbTrim(){patch({lowLaserRedTrimPct:0,lowLaserGreenTrimPct:0,lowLaserBlueTrimPct:0});}\n" +
@@ -2342,6 +2445,20 @@ public final class WebControlServer {
             "  clearTimeout(kneeTimer);kneeTimer=setTimeout(()=>{const o={};o[kneePatchKey()]=v;patch(o);},80);\n" +
             "};\n" +
             "$('kneeSlider').onchange=()=>{kneeDragging=false;clearTimeout(kneeTimer);const o={};o[kneePatchKey()]=Number($('kneeSlider').value);patch(o);};\n" +
+            "$('dtmMidSlider').oninput=()=>{\n" +
+            "  dtmMidDragging=true;\n" +
+            "  const v=Number($('dtmMidSlider').value);\n" +
+            "  $('lblDtmMid').textContent=fmtSigned(v);\n" +
+            "  clearTimeout(dtmMidTimer);dtmMidTimer=setTimeout(()=>patch({hdr10NativeDtmMidtonePct:v}),80);\n" +
+            "};\n" +
+            "$('dtmMidSlider').onchange=()=>{dtmMidDragging=false;clearTimeout(dtmMidTimer);patch({hdr10NativeDtmMidtonePct:Number($('dtmMidSlider').value)});};\n" +
+            "$('dtmHiSlider').oninput=()=>{\n" +
+            "  dtmHiDragging=true;\n" +
+            "  const v=Number($('dtmHiSlider').value);\n" +
+            "  $('lblDtmHi').textContent=fmtSigned(v);\n" +
+            "  clearTimeout(dtmHiTimer);dtmHiTimer=setTimeout(()=>patch({hdr10NativeDtmHighlightPct:v}),80);\n" +
+            "};\n" +
+            "$('dtmHiSlider').onchange=()=>{dtmHiDragging=false;clearTimeout(dtmHiTimer);patch({hdr10NativeDtmHighlightPct:Number($('dtmHiSlider').value)});};\n" +
             "[['sldR','lblR','lowLaserRedTrimPct'],['sldG','lblG','lowLaserGreenTrimPct'],['sldB','lblB','lowLaserBlueTrimPct']].forEach(([sid,lid,key])=>{\n" +
             "  $(sid).oninput=()=>$(lid).textContent=fmtSigned($(sid).value)+'%';\n" +
             "  $(sid).onchange=()=>{const o={};o[key]=Number($(sid).value);patch(o);};\n" +
