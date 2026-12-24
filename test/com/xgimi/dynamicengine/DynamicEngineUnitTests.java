@@ -69,6 +69,7 @@ public final class DynamicEngineUnitTests {
         testWebControlServerOptionalPin();
         testDolbyVisionAndHdr10PlusSupport();
         testFourProfileTabsAndIndependentSettings();
+        testHdr10DtmChoiceAndSt2084Compensation();
 
         System.out.printf(Locale.US, "\nSUMMARY: %d passed, %d failed\n", passed, failed);
         if (failed > 0) System.exit(1);
@@ -2324,6 +2325,158 @@ public final class DynamicEngineUnitTests {
         } catch (Exception e) {
             failed++;
             System.out.println("FAIL: testFourProfileTabsAndIndependentSettings exception: " + e);
+            e.printStackTrace(System.out);
+        }
+    }
+
+    private static void testHdr10DtmChoiceAndSt2084Compensation() {
+        try {
+            double n0 = DynamicLutSolver.h0063PanelCodeToOrigNits(0);
+            double nMax = DynamicLutSolver.h0063PanelCodeToOrigNits(255);
+            boolean monoInv = true;
+            for (int i = 1; i < 256; i++) {
+                if (DynamicLutSolver.h0063PanelCodeToOrigNits(i) < DynamicLutSolver.h0063PanelCodeToOrigNits(i - 1)) {
+                    monoInv = false;
+                }
+            }
+            check("H0063 inverse table pins 0->0, 255->~716.5 nits, and is monotonic",
+                    n0 == 0.0 && nMax > 710.0 && nMax < 722.0 && monoInv);
+
+            // At L=1.0, peak=150 nits, ST.2084 Track should boost 24.7 nit (pqIdx=96, d=317/1023) to ~24.7 nits
+            // instead of stock HDR.ini's ~11.4 nits.
+            DynamicLutSolver.Result r150 = DynamicLutSolver.solve(
+                    1.0, true, 6.0, 0.75, ConfigStore.SHADOW_OFF, true,
+                    0, ConfigStore.SDR_LUT_KNEE_COMP, ConfigStore.KNEE_MODE_ADAPTIVE, 0.50,
+                    150, ConfigStore.TOE_MODE_CONSTANT, false, true);
+            int stockCode96 = DynamicLutSolver.h0063StockTmoCode(96); // 317/1023
+            int lutIdx96 = (int) Math.round((stockCode96 / 1023.0) * 255.0);
+            double nitsOut150 = 150.0 * Math.pow(r150.lut[lutIdx96] / 4095.0, 2.2);
+            double targetNits96 = VssLumaCapture.pqCodeToNits((96 * 4.0) / 1023.0);
+            boolean monoLut = true;
+            for (int i = 1; i < 256; i++) {
+                if (r150.lut[i] < r150.lut[i - 1]) monoLut = false;
+            }
+            check("ST.2084 Track (L=1.0, peak=150n) is active, monotonic, and tracks 24.7 nits within ±8%",
+                    !r150.isIdentity && monoLut && r150.lut[0] == 0 && r150.lut[255] == 4095
+                            && Math.abs(nitsOut150 - targetNits96) / targetNits96 <= 0.08);
+
+            // At L=0.50, peak=200 nits, real screen output 200*0.50*(lut/4095)^2.2 tracks 24.7 nits too
+            DynamicLutSolver.Result rDim = DynamicLutSolver.solve(
+                    0.50, true, 6.0, 0.75, ConfigStore.SHADOW_OFF, true,
+                    0, ConfigStore.SDR_LUT_KNEE_COMP, ConfigStore.KNEE_MODE_ADAPTIVE, 0.50,
+                    200, ConfigStore.TOE_MODE_CONSTANT, false, true);
+            double nitsOutDim = 200.0 * 0.50 * Math.pow(rDim.lut[lutIdx96] / 4095.0, 2.2);
+            check("ST.2084 Track (L=0.50, peak=200n) preserves L*G invariant 24.7 nits within ±8%",
+                    Math.abs(nitsOutDim - targetNits96) / targetNits96 <= 0.08);
+
+            // When XGIMI Native DTM is enabled, effectiveDynHdr=true forces gentler knee and skips ST.2084 inverse
+            DynamicLutSolver.Result rNative = DynamicLutSolver.solve(
+                    0.50, true, 6.0, 0.75, ConfigStore.SHADOW_OFF, true,
+                    0, ConfigStore.SDR_LUT_KNEE_COMP, ConfigStore.KNEE_MODE_ADAPTIVE, 0.50,
+                    150, ConfigStore.TOE_MODE_CONSTANT, true, true);
+            check("XGIMI Native DTM uses gentler adaptive knee (>=0.80) and skips ST.2084 Track",
+                    rNative.effectiveKnee >= 0.80 && rNative.lut[lutIdx96] != r150.lut[lutIdx96]);
+
+            // Midtone Anchor (-10, -20) & Highlight Roll-off (-20, +20) for XGIMI Native DTM mode
+            DynamicLutSolver.Result rMid10 = DynamicLutSolver.solve(
+                    1.0, true, 6.0, 0.75, ConfigStore.SHADOW_OFF, true,
+                    0, ConfigStore.SDR_LUT_KNEE_COMP, ConfigStore.KNEE_MODE_ADAPTIVE, 0.50,
+                    150, ConfigStore.TOE_MODE_CONSTANT, true, false, -10, 0);
+            DynamicLutSolver.Result rMid20 = DynamicLutSolver.solve(
+                    1.0, true, 6.0, 0.75, ConfigStore.SHADOW_OFF, true,
+                    0, ConfigStore.SDR_LUT_KNEE_COMP, ConfigStore.KNEE_MODE_ADAPTIVE, 0.50,
+                    150, ConfigStore.TOE_MODE_CONSTANT, true, false, -20, 0);
+            int id128 = DynamicLutSolver.buildIdentityLut()[128];
+            boolean monoMid = true;
+            for (int i = 1; i < 256; i++) {
+                if (rMid20.lut[i] < rMid20.lut[i - 1]) monoMid = false;
+            }
+            check("Native DTM Midtone Anchor pulls down midtones monotonically at L=1.0 (2x range)",
+                    !rMid10.isIdentity && !rMid20.isIdentity && monoMid
+                            && rMid20.lut[0] == 0 && rMid20.lut[255] == 4095
+                            && rMid20.lut[128] < rMid10.lut[128] && rMid10.lut[128] < id128
+                            && (id128 - rMid20.lut[128]) > 700);
+
+            DynamicLutSolver.Result rHiSoft = DynamicLutSolver.solve(
+                    1.0, true, 6.0, 0.75, ConfigStore.SHADOW_OFF, true,
+                    0, ConfigStore.SDR_LUT_KNEE_COMP, ConfigStore.KNEE_MODE_ADAPTIVE, 0.50,
+                    150, ConfigStore.TOE_MODE_CONSTANT, true, false, 0, -20);
+            DynamicLutSolver.Result rHiPunch = DynamicLutSolver.solve(
+                    1.0, true, 6.0, 0.75, ConfigStore.SHADOW_OFF, true,
+                    0, ConfigStore.SDR_LUT_KNEE_COMP, ConfigStore.KNEE_MODE_ADAPTIVE, 0.50,
+                    150, ConfigStore.TOE_MODE_CONSTANT, true, false, 0, 20);
+            DynamicLutSolver.Result rCombLo = DynamicLutSolver.solve(
+                    1.0, true, 6.0, 0.75, ConfigStore.SHADOW_OFF, true,
+                    0, ConfigStore.SDR_LUT_KNEE_COMP, ConfigStore.KNEE_MODE_ADAPTIVE, 0.50,
+                    150, ConfigStore.TOE_MODE_CONSTANT, true, false, -20, -20);
+            DynamicLutSolver.Result rCombHi = DynamicLutSolver.solve(
+                    1.0, true, 6.0, 0.75, ConfigStore.SHADOW_OFF, true,
+                    0, ConfigStore.SDR_LUT_KNEE_COMP, ConfigStore.KNEE_MODE_ADAPTIVE, 0.50,
+                    150, ConfigStore.TOE_MODE_CONSTANT, true, false, 20, 20);
+            int id217 = DynamicLutSolver.buildIdentityLut()[217];
+            boolean monoHi = true;
+            for (int i = 1; i < 256; i++) {
+                if (rHiSoft.lut[i] < rHiSoft.lut[i - 1]
+                        || rHiPunch.lut[i] < rHiPunch.lut[i - 1]
+                        || rCombLo.lut[i] < rCombLo.lut[i - 1]
+                        || rCombHi.lut[i] < rCombHi.lut[i - 1]) {
+                    monoHi = false;
+                }
+            }
+            check("Native DTM Highlight Roll-off shapes 51-100% monotonically without moving midtones (2x range)",
+                    monoHi && rHiSoft.lut[128] == id128 && rHiPunch.lut[128] == id128
+                            && rHiSoft.lut[217] < id217 && rHiPunch.lut[217] > id217
+                            && (id217 - rHiSoft.lut[217]) > 400);
+
+            // Codec + WebControlServer API + HTML elements
+            final AtomicReference<ConfigStore.Settings> storeRef = new AtomicReference<>(new ConfigStore.Settings());
+            final AtomicReference<ProfilePresets> ppRef = new AtomicReference<>(ProfilePresets.defaults(storeRef.get()));
+            WebControlServer server = new WebControlServer(0, new WebControlServer.Backend() {
+                @Override public ConfigStore.Settings getSettings() { return storeRef.get(); }
+                @Override public void updateSettings(ConfigStore.Settings next) { storeRef.set(next.copy()); }
+                @Override public PresetBook getPresets() { return PresetBook.starter(storeRef.get()); }
+                @Override public void updatePresets(PresetBook book) {}
+                @Override public ProfilePresets getProfilePresets() { return ppRef.get(); }
+                @Override public void updateProfilePresets(ProfilePresets pp) { ppRef.set(pp); }
+                @Override public DynamicEngineService.TelemetrySnapshot getTelemetry() { return new DynamicEngineService.TelemetrySnapshot(); }
+                @Override public boolean isBypassActive() { return false; }
+                @Override public void setBypassActive(boolean bypass) {}
+            });
+            try {
+                server.start();
+                String baseUrl = "http://127.0.0.1:" + server.getPort();
+                String html = httpCall(baseUrl, "GET", "/", null, null).body;
+                check("Web UI renders HDR10 DTM, ST.2084 Track & Midtone/Highlight sliders",
+                        html.contains("id=\"hdr10ToneCard\"")
+                                && html.contains("id=\"btnHdrDtmEngine\"")
+                                && html.contains("id=\"btnHdrDtmNative\"")
+                                && html.contains("id=\"btnHdrEotfStock\"")
+                                && html.contains("id=\"btnHdrEotfSt2084\"")
+                                && html.contains("id=\"hdr10NativeDtmSliders\"")
+                                && html.contains("id=\"dtmMidSlider\"")
+                                && html.contains("id=\"dtmHiSlider\""));
+
+                HttpResp setOn = httpCall(baseUrl, "POST", "/api/config",
+                        "{\"hdr10UseNativeDtm\":true,\"hdr10St2084TrackEnabled\":true,\"hdr10NativeDtmMidtonePct\":-12,\"hdr10NativeDtmHighlightPct\":-8}", null);
+                HttpResp st = httpCall(baseUrl, "GET", "/api/status", null, null);
+                String backupJson = SettingsCodec.exportBackup(storeRef.get(), PresetBook.starter(storeRef.get()), ppRef.get());
+                SettingsCodec.Backup restored = SettingsCodec.importBackup(backupJson, new ConfigStore.Settings());
+                check("HDR10 DTM, ST.2084 & Midtone/Highlight settings persist across API and Backup/Restore",
+                        setOn.code == 200 && st.code == 200
+                                && st.body.contains("\"hdr10UseNativeDtm\":true")
+                                && st.body.contains("\"hdr10St2084TrackEnabled\":true")
+                                && st.body.contains("\"hdr10NativeDtmMidtonePct\":-12")
+                                && st.body.contains("\"hdr10NativeDtmHighlightPct\":-8")
+                                && restored.settings.hdr10UseNativeDtm
+                                && restored.settings.hdr10St2084TrackEnabled
+                                && restored.settings.hdr10NativeDtmMidtonePct == -12
+                                && restored.settings.hdr10NativeDtmHighlightPct == -8);
+            } finally {
+                server.stop();
+            }
+        } catch (Exception e) {
+            failed++;
+            System.out.println("FAIL: testHdr10DtmChoiceAndSt2084Compensation exception: " + e);
             e.printStackTrace(System.out);
         }
     }
