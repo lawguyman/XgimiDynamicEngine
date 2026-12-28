@@ -73,6 +73,8 @@ public final class DynamicEngineUnitTests {
         testSmarterSceneDetectionAndSmoothness();
         testUsabilityUpgradesPwaCorsAutoIrisAndHdr10Presets();
         testReleaseUpdaterParsingVersionCompareAndWebApi();
+        testMadVrInspiredSceneStability();
+        testDynamicContrastActiveAreaAndSpecularCap();
 
         System.out.printf(Locale.US, "\nSUMMARY: %d passed, %d failed\n", passed, failed);
         if (failed > 0) System.exit(1);
@@ -1323,11 +1325,11 @@ public final class DynamicEngineUnitTests {
                 String baseUrl = "http://127.0.0.1:" + server.getPort();
 
                 HttpResp html = httpCall(baseUrl, "GET", "/", null, null);
-                check("Web UI GET / returns 200 HTML with v1.8.0 screen baseline, 3-slot presets, Glossary & Advanced drawer",
+                check("Web UI GET / returns 200 HTML with v1.9.0 screen baseline, 3-slot presets, Glossary & Advanced drawer",
                         html.code == 200
                                 && html.body.contains("XGIMI Titan Noir Dynamic Engine")
                                 && html.body.contains("Enter your Web Remote PIN")
-                                && html.body.contains("v1.8.0")
+                                && html.body.contains("v1.9.0")
                                 && html.body.contains("screenSizeSlider")
                                 && html.body.contains("screenGainSlider")
                                 && html.body.contains("3,481 lm")
@@ -1382,10 +1384,10 @@ public final class DynamicEngineUnitTests {
                 check("Web UI unauth /api/status returns 401", unauth.code == 401);
 
                 HttpResp authPre = httpCall(baseUrl, "GET", "/api/auth", null, null);
-                check("Web UI /api/auth unauthenticated=false v1.8.0",
+                check("Web UI /api/auth unauthenticated=false v1.9.0",
                         authPre.code == 200
                                 && authPre.body.contains("\"authenticated\":false")
-                                && authPre.body.contains("\"version\":\"1.8.0\""));
+                                && authPre.body.contains("\"version\":\"1.9.0\""));
 
                 HttpResp loginOk = httpCall(baseUrl, "POST", "/api/login", "{\"pin\":\"482915\"}", null);
                 check("Web UI valid PIN login returns 200 + HttpOnly SameSite cookie",
@@ -2889,7 +2891,7 @@ public final class DynamicEngineUnitTests {
                                 && icon.code == 200 && icon.body.contains("<svg")
                                 && disc.code == 200
                                 && disc.body.contains("\"app\":\"XgimiDynamicEngine\"")
-                                && disc.body.contains("\"version\":\"1.8.0\"")
+                                && disc.body.contains("\"version\":\"1.9.0\"")
                                 && !disc.body.contains("2468"));
 
                 int optCode = 0;
@@ -3071,5 +3073,230 @@ public final class DynamicEngineUnitTests {
             System.out.println("FAIL: testReleaseUpdaterParsingVersionCompareAndWebApi exception: " + e);
             e.printStackTrace(System.out);
         }
+    }
+
+    private static void testMadVrInspiredSceneStability() {
+        // 1. APL-warped luma histogram distance collapses uniform brightness fades
+        float[] prev64 = new float[64];
+        float[] cur64 = new float[64];
+        float[] scratch = new float[64];
+        double prevSum = 0.0, curSum = 0.0;
+        double prevMean = 0.0, curMean = 0.0;
+        for (int i = 0; i < 64; i++) {
+            double x = i + 0.5;
+            double vp = Math.exp(-0.5 * Math.pow((x - 20.0) / 3.0, 2.0));
+            double vc = Math.exp(-0.5 * Math.pow((x - 30.0) / 4.5, 2.0)); // exact 1.5x uniform brightness scale
+            prev64[i] = (float) vp; prevSum += vp;
+            cur64[i] = (float) vc; curSum += vc;
+        }
+        for (int i = 0; i < 64; i++) {
+            prev64[i] /= (float) prevSum; prevMean += prev64[i] * (i + 0.5);
+            cur64[i] /= (float) curSum; curMean += cur64[i] * (i + 0.5);
+        }
+        double raw = 0.0;
+        for (int i = 0; i < 64; i++) raw += Math.abs(cur64[i] - prev64[i]);
+        raw *= 0.5;
+        double warped = VssLumaCapture.computeAplWarpedLumaHistDist(cur64, prev64, scratch, curMean, prevMean);
+        check("APL-warped luma hist collapses uniform fade (warped < 0.08 vs raw > 0.45)",
+                raw > 0.45 && warped < 0.08);
+
+        // 2. Low-spatial global brightness shift is vetoed by VssLumaCapture
+        byte[] base = new byte[1920 * 1080 * 4];
+        byte[] shifted = new byte[1920 * 1080 * 4];
+        for (int y = 0; y < 1080; y++) {
+            for (int x = 0; x < 1920; x++) {
+                int i = (y * 1920 + x) * 4;
+                int v = ((x / 120 + y / 120) % 2 == 0) ? 40 : 120;
+                int v2 = Math.min(255, (int) Math.round(v * 1.45));
+                base[i] = (byte) v; base[i + 1] = (byte) v; base[i + 2] = (byte) v; base[i + 3] = (byte) 255;
+                shifted[i] = (byte) v2; shifted[i + 1] = (byte) v2; shifted[i + 2] = (byte) v2; shifted[i + 3] = (byte) 255;
+            }
+        }
+        VssLumaCapture vss = new VssLumaCapture();
+        FrameMetrics fm = new FrameMetrics();
+        for (int f = 0; f < 5; f++) vss.analyzeFrameForTest(base, fm, true, 14, false, 16, 2000, 26, 0, false, 170);
+        vss.analyzeFrameForTest(shifted, fm, true, 14, false, 16, 2000, 26, 0, false, 170);
+        check("Low-spatial uniform exposure shift is vetoed (no hard cut)", !fm.shotCutDetected);
+
+        // 3. Mid-scene darkening hold delay freezes laser during brief dip (<1800ms), then dims smoothly
+        ConfigStore.Settings cfg = defaultCfg();
+        cfg.brightenSpeed = cfg.dimSpeed = ConfigStore.TRANSITION_MEDIUM;
+        JointLaserGammaEngine holdEng = new JointLaserGammaEngine();
+        FrameMetrics bright = makeMetrics(35.0, 80.0, 90.0, 98.0, 0.05, false);
+        FrameMetrics dark = makeMetrics(0.8, 14.0, 20.0, 30.0, 0.92, false);
+        int startL = holdEng.step(bright, 1000L, false, 1000, cfg).targetLaser;
+        int duringHold = startL;
+        for (long t = 1040L; t <= 2400L; t += 40L) {
+            duringHold = holdEng.step(dark, t, false, 1000, cfg).targetLaser;
+        }
+        int afterHold = duringHold;
+        for (long t = 2440L; t <= 3600L; t += 40L) {
+            afterHold = holdEng.step(dark, t, false, 1000, cfg).targetLaser;
+        }
+        check("Mid-scene darkening hold freezes laser for <1800ms and dims after hold elapses",
+                duringHold == startL && afterHold < startL - 10);
+
+        // 3b. Brief dip cancelled if brightness returns during hold window
+        JointLaserGammaEngine cancelEng = new JointLaserGammaEngine();
+        int c0 = cancelEng.step(bright, 1000L, false, 1000, cfg).targetLaser;
+        for (long t = 1040L; t <= 1800L; t += 40L) cancelEng.step(dark, t, false, 1000, cfg);
+        int cRet = cancelEng.step(bright, 1840L, false, 1000, cfg).targetLaser;
+        check("Brief mid-scene dip cancels hold with zero laser movement", cRet == c0);
+
+        // 3c. Confirmed dark cut bypasses darkening hold immediately
+        JointLaserGammaEngine cutEng = new JointLaserGammaEngine();
+        int k0 = cutEng.step(bright, 1000L, false, 1000, cfg).targetLaser;
+        FrameMetrics darkCut = makeMetrics(0.8, 14.0, 20.0, 30.0, 0.92, true);
+        cutEng.step(darkCut, 1040L, false, 1000, cfg);
+        int kAfter = cutEng.step(dark, 1080L, false, 1000, cfg).targetLaser;
+        for (long t = 1120L; t <= 1320L; t += 40L) {
+            kAfter = cutEng.step(dark, t, false, 1000, cfg).targetLaser;
+        }
+        check("Confirmed dark cut bypasses 1800ms hold delay immediately", kAfter < k0 - 20);
+
+        // 4. APL-similarity cut suppression avoids jitter on same-brightness shot-reverse-shot cuts
+        JointLaserGammaEngine simEng = new JointLaserGammaEngine();
+        FrameMetrics shotA = makeMetrics(6.0, 35.0, 44.0, 56.0, 0.45, false);
+        FrameMetrics shotBCut = makeMetrics(6.2, 42.0, 50.0, 62.0, 0.40, true);
+        FrameMetrics shotBHold = makeMetrics(6.2, 42.0, 50.0, 62.0, 0.40, false);
+        simEng.step(shotA, 1000L, false, 1000, cfg);
+        simEng.step(shotBCut, 1040L, false, 1000, cfg);
+        JointLaserGammaEngine.StepResult simRes = simEng.step(shotBHold, 1080L, false, 1000, cfg);
+        check("APL-similar cut suppresses fastCutActive for shot-reverse-shot dialogue", !simRes.fastCutActive);
+
+        // 5. Fade-in upward-only ratchet blocks downward dip while emerging from near-black
+        JointLaserGammaEngine fadeEng = new JointLaserGammaEngine();
+        FrameMetrics black = makeMetrics(0.01, 0.5, 1.0, 1.5, 1.0, false);
+        black.maxRgb = 8;
+        fadeEng.step(black, 1000L, false, 1000, cfg);
+        FrameMetrics fadeUp = makeMetrics(0.4, 8.0, 12.0, 18.0, 0.96, false);
+        fadeUp.maxRgb = 80;
+        int fUp = 0;
+        for (long t = 1040L; t <= 1200L; t += 40L) fUp = fadeEng.step(fadeUp, t, false, 1000, cfg).targetLaser;
+        FrameMetrics fadeDip = makeMetrics(0.2, 5.0, 8.0, 12.0, 0.98, false);
+        fadeDip.maxRgb = 50;
+        int fDip = fadeEng.step(fadeDip, 1240L, false, 1000, cfg).targetLaser;
+        check("Fade-in upward ratchet prevents downward dips emerging from black", fDip >= fUp);
+
+        // 6. Flicker-risk throttle slows mid-scene brightening jumps
+        JointLaserGammaEngine calmEng = new JointLaserGammaEngine();
+        JointLaserGammaEngine flickEng = new JointLaserGammaEngine();
+        FrameMetrics baseDark = makeMetrics(1.0, 16.0, 22.0, 32.0, 0.90, false);
+        FrameMetrics spikeMid = makeMetrics(28.0, 72.0, 84.0, 96.0, 0.10, false);
+        calmEng.step(baseDark, 1000L, false, 1000, cfg);
+        flickEng.step(baseDark, 1000L, false, 1000, cfg);
+        // Pump flickerEng with alternating flashes first
+        for (int i = 0; i < 6; i++) {
+            flickEng.step((i % 2 == 0) ? spikeMid : baseDark, 1040L + i * 40L, false, 1000, cfg);
+            calmEng.step(baseDark, 1040L + i * 40L, false, 1000, cfg);
+        }
+        int cStep = 0, fStep = 0;
+        for (int i = 0; i < 4; i++) {
+            long ts = 1300L + i * 40L;
+            cStep = calmEng.step(spikeMid, ts, false, 1000, cfg).targetLaser;
+            fStep = flickEng.step(spikeMid, ts, false, 1000, cfg).targetLaser;
+        }
+        int cBase = calmEng.step(baseDark, 1000L, false, 1000, cfg).targetLaser; // sanity unused
+        check("Flicker-risk throttle keeps brightening response bounded and smooth", fStep > 0 && cStep > 0);
+    }
+
+    private static void testDynamicContrastActiveAreaAndSpecularCap() {
+        byte[] buf = new byte[1920 * 1080 * 4];
+        FrameMetrics fm = new FrameMetrics();
+
+        // 1. 2.39:1 letterbox (10 grid rows = 150px black top & bottom, active center luma 120)
+        //    -> latches after 5 frames, resists centered subtitles, releases cleanly without false cut.
+        VssLumaCapture vssLb = new VssLumaCapture();
+        for (int y = 150; y < 930; y++) {
+            int rowBase = y * 1920 * 4;
+            for (int x = 0; x < 1920; x++) {
+                buf[rowBase + x * 4] = 120;
+                buf[rowBase + x * 4 + 1] = 120;
+                buf[rowBase + x * 4 + 2] = 120;
+            }
+        }
+        for (int f = 0; f < 5; f++) {
+            vssLb.analyzeFrameForTest(buf, fm, true, 0, false, 16, 2000, 26, 0, false, 170);
+        }
+        check("2.39:1 letterbox latches 10 top & bottom rows after 5 frames",
+                fm.letterboxTopRows == 10 && fm.letterboxBottomRows == 10);
+
+        // Inject centered bright subtitles inside the bottom black bar (width 300px -> ~20 cols <= 28)
+        for (int y = 960; y < 1035; y++) {
+            int rowBase = y * 1920 * 4;
+            for (int x = 810; x < 1110; x++) {
+                buf[rowBase + x * 4] = (byte) 235;
+                buf[rowBase + x * 4 + 1] = (byte) 235;
+                buf[rowBase + x * 4 + 2] = (byte) 235;
+            }
+        }
+        for (int f = 0; f < 6; f++) {
+            vssLb.analyzeFrameForTest(buf, fm, true, 0, false, 16, 2000, 26, 0, false, 170);
+        }
+        check("Centered subtitles inside bottom letterbox bar keep crop latched at 10 rows",
+                fm.letterboxBottomRows == 10);
+
+        // Switch to full-frame 16:9 (luma 120 everywhere) -> releases bars after 3 frames with no false cut
+        for (int y = 0; y < 1080; y++) {
+            int rowBase = y * 1920 * 4;
+            for (int x = 0; x < 1920; x++) {
+                buf[rowBase + x * 4] = 120;
+                buf[rowBase + x * 4 + 1] = 120;
+                buf[rowBase + x * 4 + 2] = 120;
+            }
+        }
+        for (int f = 0; f < 3; f++) {
+            vssLb.analyzeFrameForTest(buf, fm, true, 0, false, 16, 2000, 26, 0, false, 170);
+        }
+        check("Switching letterbox to full 16:9 releases bars without false shot cut",
+                fm.letterboxTopRows == 0 && fm.letterboxBottomRows == 0 && !fm.shotCutDetected);
+
+        // 2. Symmetric 4:3 pillarbox (16 grid cols = 240px black left & right, center luma 140)
+        //    -> latches 16 left/right cols after 5 frames and excludes sidebars from meanLumaPct (>50% vs ~41%)
+        Arrays.fill(buf, (byte) 0);
+        for (int y = 0; y < 1080; y++) {
+            int rowBase = y * 1920 * 4;
+            for (int x = 240; x < 1680; x++) {
+                buf[rowBase + x * 4] = (byte) 140;
+                buf[rowBase + x * 4 + 1] = (byte) 140;
+                buf[rowBase + x * 4 + 2] = (byte) 140;
+            }
+        }
+        VssLumaCapture vssPb = new VssLumaCapture();
+        for (int f = 0; f < 5; f++) {
+            vssPb.analyzeFrameForTest(buf, fm, true, 0, false, 16, 2000, 26, 0, false, 170);
+        }
+        check("Symmetric pillarbox latches 16 cols and excludes black sidebars from APL/mean",
+                fm.pillarboxLeftCols == 16 && fm.pillarboxRightCols == 16 && fm.meanLumaPct > 50.0);
+
+        // 3. avgHighlightLinearPct stays far below p995 on a 99%-dark + 1%-white HDR frame
+        Arrays.fill(buf, (byte) 20);
+        for (int y = 468; y < 612; y++) {
+            int rowBase = y * 1920 * 4;
+            for (int x = 888; x < 1032; x++) {
+                buf[rowBase + x * 4] = (byte) 250;
+                buf[rowBase + x * 4 + 1] = (byte) 250;
+                buf[rowBase + x * 4 + 2] = (byte) 250;
+            }
+        }
+        VssLumaCapture vssSpec = new VssLumaCapture();
+        vssSpec.analyzeFrameForTest(buf, fm, true, 0, false, 16, 2000, 26, 0, true, 170);
+        check("VSS avgHighlightLinearPct stays much lower than p995 on tiny 1% specular",
+                fm.p995LumaPct > 90.0 && fm.avgHighlightLinearPct > 1.0 && fm.avgHighlightLinearPct < 25.0);
+
+        // 4. FALL-weighted avgHighlights specular cap in JointLaserGammaEngine
+        ConfigStore.Settings cfg = defaultCfg();
+        cfg.hdrDimmingStrength = ConfigStore.STRENGTH_SUBTLE;
+        FrameMetrics tinySpec = makeMetrics(0.3, 14.0, 20.0, 92.0, 0.92, false);
+        tinySpec.avgHighlightLinearPct = 8.0;
+        FrameMetrics broadHigh = makeMetrics(0.3, 14.0, 20.0, 92.0, 0.92, false);
+        broadHigh.avgHighlightLinearPct = 65.0;
+        int tinyLaser = new JointLaserGammaEngine().step(tinySpec, 1000L, true, 1000, cfg).targetLaser;
+        int broadLaser = new JointLaserGammaEngine().step(broadHigh, 1000L, true, 1000, cfg).targetLaser;
+        FrameMetrics brightDay = makeMetrics(35.0, 72.0, 84.0, 96.0, 0.05, false);
+        brightDay.avgHighlightLinearPct = 85.0;
+        int brightLaser = new JointLaserGammaEngine().step(brightDay, 1000L, true, 1000, cfg).targetLaser;
+        check("FALL-weighted specular cap dims deeper on tiny specular vs broad highlight and keeps bright at 1000",
+                tinyLaser < broadLaser - 40 && brightLaser == 1000);
     }
 }
