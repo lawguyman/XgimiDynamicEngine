@@ -1,4 +1,4 @@
-# XGIMI Dynamic Engine (`v1.9.0`) — XGIMI Titan Noir
+# XGIMI Dynamic Engine (`v1.10.0`) — XGIMI Titan Noir
 
 Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardware Dynamic Gamma LUT (`0..4095`)**, **immediate Fade-to-Black (FFTB) laser blackout**, **4 independent picture profiles (`SDR`, `HDR10`, `HDR10+`, `Dolby Vision`)**, **native Dolby Vision DM4 screen-size/gain sync**, and a **LAN Web Remote with Live Histogram & Luma Waveform Video and Interactive EOTF/Gamma Graph** for the **XGIMI Titan Noir** (`H0063` / MediaTek MT9655 / Android 14).
 
@@ -7,6 +7,11 @@ Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardwa
 - **One-click Windows installer & uninstaller included** (`Install.bat` / `Uninstall.bat`).
 
 ---
+
+## What's New (`v1.10.0`)
+
+- **HDR Anti-Clip Toggle (`HDR10`, `HDR10+`, `Dolby Vision`):** Added a clean-room Anti-Clip toggle (`hdrAntiClipEnabled`, default `OFF`) beneath Highlight Knee on HDR tabs (hidden on `SDR`). Uses a top-1% CDF geometric elbow (`0.3%–0.5%` area gate, `5×–10×` context ratio gate, `4,000-nit` cap) to detect tiny un-tonemappable specular outliers, pairs it with FALL-scaled dynamic target peak + `noComprLimit` protection, and applies automatic highlight roll-off assist in both `XGIMI Native DTM` and `Engine DTM` / `ST.2084 Track`.
+- **Tests:** `275/275` desktop unit tests passing; live-verified on XGIMI Titan Noir (`192.168.7.212`).
 
 ## What's New (`v1.9.0`)
 
@@ -97,7 +102,7 @@ Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardwa
 Stock XGIMI Titan Noir Max firmware hides Developer Options and its file manager **won't open `.apk` files** (they must be renamed to **`.apk1`**). **`Install.bat` handles everything automatically**, including first-time Network ADB setup via SystemUI Tuner.
 
 ### Install Steps
-1. Download and **unzip** `XgimiDynamicEngine-v1.9.0-InstallPackage.zip`.
+1. Download and **unzip** `XgimiDynamicEngine-v1.10.0-InstallPackage.zip`.
 2. Double-click **`Install.bat`** (or run `.\Install-XgimiTitanNoir.ps1` in PowerShell).
 3. If `adb.exe` isn't installed on your PC, the script offers to download **Google Android Platform-Tools** (~8 MB) automatically.
 4. Enter your Titan Noir's IP address (found in **Settings → Network & Internet**).
@@ -106,7 +111,7 @@ Stock XGIMI Titan Noir Max firmware hides Developer Options and its file manager
    - Detects your removable **FAT32 or exFAT USB stick** and copies `SystemUITuner.apk1` to it.
    - Walks you through opening **`SystemUITuner.apk1`** in the projector's **File Manager → Package installer** (allow Unknown sources if asked), then opening **SystemUI Tuner** and tapping **OK** to enable USB debugging (which turns on Network ADB on port `5555` and persists across reboots).
    - Retries connecting to `<PROJECTOR_IP>:5555` once you press **Enter**.
-6. Once connected, the script automatically removes any legacy `com.xgimi.eblcontrol`, installs **`XgimiDynamicEngine-v1.9.0.apk`**, grants **`SYSTEM_ALERT_WINDOW`** + **`REQUEST_INSTALL_PACKAGES`** + Android 14 package/UID **`ACCESS_RESTRICTED_SETTINGS`**, enables and verifies **`RemoteHotkeyService`** (Accessibility hotkeys), and launches the app.
+6. Once connected, the script automatically removes any legacy `com.xgimi.eblcontrol`, installs **`XgimiDynamicEngine-v1.10.0.apk`**, grants **`SYSTEM_ALERT_WINDOW`** + **`REQUEST_INSTALL_PACKAGES`** + Android 14 package/UID **`ACCESS_RESTRICTED_SETTINGS`**, enables and verifies **`RemoteHotkeyService`** (Accessibility hotkeys), and launches the app.
 7. Toggle **Engine: ON** on the projector, or open **`http://<PROJECTOR_IP>:8787`** on your phone/tablet (**no PIN required by default**; add an optional custom 4–8 digit PIN anytime under **Web Remote PIN Lock** at the top of the page).
 
 > **Security heads-up:** Stock Titan Noir firmware does not check ADB keys on port `5555`, so anyone on your local network can get a shell with no prompt. **Never port-forward TCP port `5555` on your router.** Credit for the `.apk1` + SystemUI Tuner Network ADB method goes to the **Lumen OS** project (Play 6 install guide).
@@ -117,7 +122,7 @@ Stock XGIMI Titan Noir Max firmware hides Developer Options and its file manager
 ```powershell
 adb connect <PROJECTOR_IP>:5555
 adb -s <PROJECTOR_IP>:5555 uninstall com.xgimi.eblcontrol
-adb -s <PROJECTOR_IP>:5555 install -r XgimiDynamicEngine-v1.9.0.apk
+adb -s <PROJECTOR_IP>:5555 install -r XgimiDynamicEngine-v1.10.0.apk
 adb -s <PROJECTOR_IP>:5555 shell appops set com.xgimi.dynamicengine SYSTEM_ALERT_WINDOW allow
 adb -s <PROJECTOR_IP>:5555 shell appops set com.xgimi.dynamicengine ACCESS_RESTRICTED_SETTINGS allow
 adb -s <PROJECTOR_IP>:5555 shell settings put secure enabled_accessibility_services com.xgimi.dynamicengine/com.xgimi.dynamicengine.RemoteHotkeyService
@@ -157,7 +162,7 @@ adb -s <PROJECTOR_IP>:5555 shell am start -n com.xgimi.dynamicengine/.MainActivi
 
 ## Building & Testing from Source
 
-- Run JDK 17 desktop unit tests (`DynamicEngineUnitTests`: **266 checks** covering madVR-inspired scene stability, subtitle-resistant letterbox & symmetric pillarbox cropping, FALL-weighted `avgHighlights` specular capping, smarter scene-change detection, pan/flash/dissolve rejection, C1 smoothness & dissolve pacing, HDR10 DTM presets, Auto-Iris per format, PWA/CORS/Bearer/`/api/discover`, GitHub `ReleaseUpdater` parsing/URL allowlist/`/api/updates`, H0063 optical curve calibration, physical iris mapping, Dynamic Toe & Iris presets, optional custom PIN lock & `/api/reset`, presets and backup, output thread, separate Brighten/Dim speeds, LUT math, Dynamic Gamma, Manual Input Knee, Low-End LUT Lift, white-point normalized RGB trim, inverse LUT builder, PQ EOTF, anti-pump/reversal-hold/median-filter logic, pure-black FFTB hold exemption, 4-phase FFTB & all 4 timed fades, optional ANSI scatter guard & Dynamic Iris, 16:9 unmasking, subtitle gain cap, capture-loss recovery, `64×32` Luma Waveform, native DBLE config/telemetry, and Web HTTP API).
+- Run JDK 17 desktop unit tests (`DynamicEngineUnitTests`: **275 checks** covering HDR Anti-Clip top-1% CDF elbow & FALL-adaptive roll-off, madVR-inspired scene stability, subtitle-resistant letterbox & symmetric pillarbox cropping, FALL-weighted `avgHighlights` specular capping, smarter scene-change detection, pan/flash/dissolve rejection, C1 smoothness & dissolve pacing, HDR10 DTM presets, Auto-Iris per format, PWA/CORS/Bearer/`/api/discover`, GitHub `ReleaseUpdater` parsing/URL allowlist/`/api/updates`, H0063 optical curve calibration, physical iris mapping, Dynamic Toe & Iris presets, optional custom PIN lock & `/api/reset`, presets and backup, output thread, separate Brighten/Dim speeds, LUT math, Dynamic Gamma, Manual Input Knee, Low-End LUT Lift, white-point normalized RGB trim, inverse LUT builder, PQ EOTF, anti-pump/reversal-hold/median-filter logic, pure-black FFTB hold exemption, 4-phase FFTB & all 4 timed fades, optional ANSI scatter guard & Dynamic Iris, 16:9 unmasking, subtitle gain cap, capture-loss recovery, `64×32` Luma Waveform, native DBLE config/telemetry, and Web HTTP API).
 - Build signed APK cleanly with `.\build_apk.ps1` (uses `aapt2`, `javac`, `d8`, `zipalign`, `apksigner`).
 
 ---
