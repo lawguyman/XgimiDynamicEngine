@@ -441,9 +441,9 @@ public final class DynamicEngineService extends Service {
         public void updateSettings(ConfigStore.Settings next) {
             ConfigStore.Settings prev = activeSettings;
             boolean irisChanged = (prev == null || prev.irisMode != next.irisMode);
-            boolean screenChanged = (prev == null
-                    || prev.screenSizeInches != next.screenSizeInches
-                    || prev.screenGainPct != next.screenGainPct);
+            boolean dvScreenChanged = (prev == null
+                    || prev.dvScreenSizeInches != next.dvScreenSizeInches
+                    || prev.dvScreenGainPct != next.dvScreenGainPct);
             boolean dtmChanged = (prev == null || prev.hdr10UseNativeDtm != next.hdr10UseNativeDtm);
             int curProf = activeSignalProfile;
             if (irisChanged && prev != null
@@ -456,8 +456,8 @@ public final class DynamicEngineService extends Service {
             if (irisChanged) {
                 applyHardwareIrisAsync(next.irisMode);
             }
-            if (screenChanged) {
-                applyHardwareDolbyTmaxAsync(next.screenSizeInches, next.screenGainPct);
+            if (dvScreenChanged) {
+                applyHardwareDolbyTmaxAsync(next.dvScreenSizeInches, next.dvScreenGainPct);
             }
             if (dtmChanged && !bypassActive) {
                 applyHardwareHdrDtmAsync(next.hdr10UseNativeDtm);
@@ -487,7 +487,7 @@ public final class DynamicEngineService extends Service {
 
         @Override
         public String checkUpdatesJson(boolean forceRefresh) {
-            return releaseUpdater != null ? releaseUpdater.checkUpdatesJson(forceRefresh) : ReleaseUpdater.emptyStatusJson("1.10.0");
+            return releaseUpdater != null ? releaseUpdater.checkUpdatesJson(forceRefresh) : ReleaseUpdater.emptyStatusJson("1.11.0");
         }
 
         @Override
@@ -497,7 +497,7 @@ public final class DynamicEngineService extends Service {
 
         @Override
         public String getUpdateStateJson() {
-            return releaseUpdater != null ? releaseUpdater.getStateJson() : ReleaseUpdater.emptyStatusJson("1.10.0");
+            return releaseUpdater != null ? releaseUpdater.getStateJson() : ReleaseUpdater.emptyStatusJson("1.11.0");
         }
     };
 
@@ -545,7 +545,7 @@ public final class DynamicEngineService extends Service {
         sInstance = this;
         configStore = new ConfigStore(this);
         activeSettings = configStore.load();
-        String verName = "1.10.0";
+        String verName = "1.11.0";
         try {
             verName = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Throwable ignored) {}
@@ -566,9 +566,9 @@ public final class DynamicEngineService extends Service {
                 if (prev != null && prev.irisMode != next.irisMode) {
                     applyHardwareIrisAsync(next.irisMode);
                 }
-                if (prev != null && (prev.screenSizeInches != next.screenSizeInches
-                        || prev.screenGainPct != next.screenGainPct)) {
-                    applyHardwareDolbyTmaxAsync(next.screenSizeInches, next.screenGainPct);
+                if (prev != null && (prev.dvScreenSizeInches != next.dvScreenSizeInches
+                        || prev.dvScreenGainPct != next.dvScreenGainPct)) {
+                    applyHardwareDolbyTmaxAsync(next.dvScreenSizeInches, next.dvScreenGainPct);
                 }
                 if (prev != null && prev.hdr10UseNativeDtm != next.hdr10UseNativeDtm && !bypassActive) {
                     applyHardwareHdrDtmAsync(next.hdr10UseNativeDtm);
@@ -1024,8 +1024,8 @@ public final class DynamicEngineService extends Service {
         int dvTmaxGain = bridge.isTvReady() ? bridge.getDolbyVisionTmaxGain() : -1;
         int dvPicMode = bridge.isTvReady() ? bridge.getDolbyVisionPicMode() : -1;
         if (bridge.isTvReady() && initCfg != null) {
-            int targetDvSize = ConfigStore.screenSizeToDolbySize(initCfg.screenSizeInches);
-            int targetDvGain = ConfigStore.screenGainToDolbyGain(initCfg.screenGainPct);
+            int targetDvSize = ConfigStore.screenSizeToDolbySize(initCfg.dvScreenSizeInches);
+            int targetDvGain = ConfigStore.screenGainToDolbyGain(initCfg.dvScreenGainPct);
             if (dvTmaxSize != targetDvSize || dvTmaxGain != targetDvGain) {
                 bridge.setDolbyVisionTmax(targetDvGain, targetDvSize);
                 dvTmaxSize = bridge.getDolbyVisionTmaxSize();
@@ -1229,7 +1229,8 @@ public final class DynamicEngineService extends Service {
             if (vssCapture != null && vssCapture.isOpen()) {
                 int sens = cfg.fftbSensitivity;
                 int hudSkipPx = (overlay != null) ? overlay.getHudExcludePx() : 0;
-                int effPeakNits = Math.max(ConfigStore.PEAK_NITS_MIN, Math.round(cfg.measuredPeakNits * (baselineCeilingLaser / 1000.0f)));
+                int activeProfileForCapture = ConfigStore.profileForSignal(prevHdr, hdrType);
+                int effPeakNits = Math.max(ConfigStore.PEAK_NITS_MIN, Math.round(cfg.measuredPeakNits(activeProfileForCapture) * (baselineCeilingLaser / 1000.0f)));
                 captured = vssCapture.capture(
                         metrics,
                         true,
@@ -1462,7 +1463,7 @@ public final class DynamicEngineService extends Service {
             snap.manualKneeInputPct = cfg.manualKneeInputPct(activeProf);
             snap.effectiveKneeNorm = (!bypassNow && !fftbTookOwnership && !fftbEngine.isLaserBlanked()
                     && jointRes != null) ? jointRes.lutResult.effectiveKnee : (cfg.highlightKneePct(activeProf) / 100.0);
-            snap.measuredPeakNits = cfg.measuredPeakNits;
+            snap.measuredPeakNits = cfg.measuredPeakNits(activeProf);
             snap.lowEndLutLiftPct = bypassNow ? 0 : cfg.lowEndLutLiftPct(activeProf);
             snap.toeMode = cfg.toeMode(activeProf);
             snap.trimBlendPct = bypassNow ? 0 : (int) Math.round(DynamicLutSolver.lowLaserTrimBlend(outLaser) * 100.0);
@@ -1498,7 +1499,7 @@ public final class DynamicEngineService extends Service {
                         prevHdr ? ConfigStore.SDR_LUT_KNEE_COMP : cfg.sdrLutMode,
                         cfg.kneeMode(activeProf),
                         cfg.manualKneeInputPct(activeProf) / 100.0,
-                        cfg.measuredPeakNits,
+                        cfg.measuredPeakNits(activeProf),
                         ConfigStore.TOE_MODE_CONSTANT,
                         effDynHdr,
                         st2084Track,

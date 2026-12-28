@@ -219,6 +219,14 @@ public final class ConfigStore {
     private static final String KEY_PROFILE_PRESETS = "profile_presets_json";
     private static final String KEY_SCREEN_SIZE_INCHES = "screen_size_inches";
     private static final String KEY_SCREEN_GAIN_PCT = "screen_gain_pct";
+    private static final String KEY_SDR_SCREEN_SIZE_INCHES = "sdr_screen_size_inches";
+    private static final String KEY_SDR_SCREEN_GAIN_PCT = "sdr_screen_gain_pct";
+    private static final String KEY_HDR_SCREEN_SIZE_INCHES = "hdr_screen_size_inches";
+    private static final String KEY_HDR_SCREEN_GAIN_PCT = "hdr_screen_gain_pct";
+    private static final String KEY_HDR10P_SCREEN_SIZE_INCHES = "hdr10p_screen_size_inches";
+    private static final String KEY_HDR10P_SCREEN_GAIN_PCT = "hdr10p_screen_gain_pct";
+    private static final String KEY_DV_SCREEN_SIZE_INCHES = "dv_screen_size_inches";
+    private static final String KEY_DV_SCREEN_GAIN_PCT = "dv_screen_gain_pct";
     private static final String KEY_HDR_LOOK_MODE = "hdr_look_mode";
     private static final String KEY_SDR_LOOK_MODE = "sdr_look_mode";
     private static final String KEY_MEASURED_PEAK_NITS = "measured_peak_nits";
@@ -327,8 +335,16 @@ public final class ConfigStore {
         public boolean blockNativeDble = true;
 
         // Photometric screen baseline & per-signal look mode
-        public int screenSizeInches = 120;       // 100..200" diagonal (16:9)
-        public int screenGainPct = 100;          // 60..150 (0.60..1.50 gain)
+        public int screenSizeInches = 120;       // Legacy/default 100..200" diagonal (16:9)
+        public int screenGainPct = 100;          // Legacy/default 60..150 (0.60..1.50 gain)
+        public int sdrScreenSizeInches = 120;
+        public int sdrScreenGainPct = 100;
+        public int hdrScreenSizeInches = 120;
+        public int hdrScreenGainPct = 100;
+        public int hdr10pScreenSizeInches = 120;
+        public int hdr10pScreenGainPct = 100;
+        public int dvScreenSizeInches = 120;
+        public int dvScreenGainPct = 100;
         public int hdrLookMode = LOOK_STANDARD;
         public int sdrLookMode = LOOK_STANDARD;
 
@@ -468,6 +484,69 @@ public final class ConfigStore {
                 default: return sdrToeMode;
             }
         }
+        public int screenSizeInches(int profile) {
+            switch (profile) {
+                case PROFILE_DOLBY_VISION: return dvScreenSizeInches;
+                case PROFILE_HDR10_PLUS: return hdr10pScreenSizeInches;
+                case PROFILE_HDR10: return hdrScreenSizeInches;
+                default: return sdrScreenSizeInches;
+            }
+        }
+        public int screenGainPct(int profile) {
+            switch (profile) {
+                case PROFILE_DOLBY_VISION: return dvScreenGainPct;
+                case PROFILE_HDR10_PLUS: return hdr10pScreenGainPct;
+                case PROFILE_HDR10: return hdrScreenGainPct;
+                default: return sdrScreenGainPct;
+            }
+        }
+        public void setScreenSizeInches(int profile, int sizeInches) {
+            int clamped = clamp(sizeInches, SCREEN_SIZE_MIN, SCREEN_SIZE_MAX);
+            switch (profile) {
+                case PROFILE_DOLBY_VISION: dvScreenSizeInches = clamped; break;
+                case PROFILE_HDR10_PLUS: hdr10pScreenSizeInches = clamped; break;
+                case PROFILE_HDR10:
+                    hdrScreenSizeInches = clamped;
+                    screenSizeInches = clamped;
+                    break;
+                default: sdrScreenSizeInches = clamped; break;
+            }
+        }
+        public void setScreenGainPct(int profile, int gainPct) {
+            int clamped = clamp(gainPct, SCREEN_GAIN_PCT_MIN, SCREEN_GAIN_PCT_MAX);
+            switch (profile) {
+                case PROFILE_DOLBY_VISION: dvScreenGainPct = clamped; break;
+                case PROFILE_HDR10_PLUS: hdr10pScreenGainPct = clamped; break;
+                case PROFILE_HDR10:
+                    hdrScreenGainPct = clamped;
+                    screenGainPct = clamped;
+                    break;
+                default: sdrScreenGainPct = clamped; break;
+            }
+        }
+        public void setAllScreenSizeInches(int sizeInches) {
+            int clamped = clamp(sizeInches, SCREEN_SIZE_MIN, SCREEN_SIZE_MAX);
+            screenSizeInches = clamped;
+            sdrScreenSizeInches = clamped;
+            hdrScreenSizeInches = clamped;
+            hdr10pScreenSizeInches = clamped;
+            dvScreenSizeInches = clamped;
+        }
+        public void setAllScreenGainPct(int gainPct) {
+            int clamped = clamp(gainPct, SCREEN_GAIN_PCT_MIN, SCREEN_GAIN_PCT_MAX);
+            screenGainPct = clamped;
+            sdrScreenGainPct = clamped;
+            hdrScreenGainPct = clamped;
+            hdr10pScreenGainPct = clamped;
+            dvScreenGainPct = clamped;
+        }
+        public int measuredPeakNits(int profile) {
+            if (profile == PROFILE_HDR10) {
+                return clamp(measuredPeakNits, PEAK_NITS_MIN, PEAK_NITS_MAX);
+            }
+            double peak = computeScreenPeakNits(screenSizeInches(profile), screenGainPct(profile), irisMode);
+            return clamp((int) Math.round(peak), PEAK_NITS_MIN, PEAK_NITS_MAX);
+        }
 
         public Settings copy() {
             Settings s = new Settings();
@@ -540,6 +619,14 @@ public final class ConfigStore {
             s.blockNativeDble = blockNativeDble;
             s.screenSizeInches = screenSizeInches;
             s.screenGainPct = screenGainPct;
+            s.sdrScreenSizeInches = sdrScreenSizeInches;
+            s.sdrScreenGainPct = sdrScreenGainPct;
+            s.hdrScreenSizeInches = hdrScreenSizeInches;
+            s.hdrScreenGainPct = hdrScreenGainPct;
+            s.hdr10pScreenSizeInches = hdr10pScreenSizeInches;
+            s.hdr10pScreenGainPct = hdr10pScreenGainPct;
+            s.dvScreenSizeInches = dvScreenSizeInches;
+            s.dvScreenGainPct = dvScreenGainPct;
             s.hdrLookMode = hdrLookMode;
             s.sdrLookMode = sdrLookMode;
             s.opticalScatterGuardEnabled = opticalScatterGuardEnabled;
@@ -680,6 +767,22 @@ public final class ConfigStore {
                 SCREEN_SIZE_MIN, SCREEN_SIZE_MAX);
         s.screenGainPct = clamp(prefs.getInt(KEY_SCREEN_GAIN_PCT, 100),
                 SCREEN_GAIN_PCT_MIN, SCREEN_GAIN_PCT_MAX);
+        s.sdrScreenSizeInches = clamp(prefs.getInt(KEY_SDR_SCREEN_SIZE_INCHES, s.screenSizeInches),
+                SCREEN_SIZE_MIN, SCREEN_SIZE_MAX);
+        s.sdrScreenGainPct = clamp(prefs.getInt(KEY_SDR_SCREEN_GAIN_PCT, s.screenGainPct),
+                SCREEN_GAIN_PCT_MIN, SCREEN_GAIN_PCT_MAX);
+        s.hdrScreenSizeInches = clamp(prefs.getInt(KEY_HDR_SCREEN_SIZE_INCHES, s.screenSizeInches),
+                SCREEN_SIZE_MIN, SCREEN_SIZE_MAX);
+        s.hdrScreenGainPct = clamp(prefs.getInt(KEY_HDR_SCREEN_GAIN_PCT, s.screenGainPct),
+                SCREEN_GAIN_PCT_MIN, SCREEN_GAIN_PCT_MAX);
+        s.hdr10pScreenSizeInches = clamp(prefs.getInt(KEY_HDR10P_SCREEN_SIZE_INCHES, s.screenSizeInches),
+                SCREEN_SIZE_MIN, SCREEN_SIZE_MAX);
+        s.hdr10pScreenGainPct = clamp(prefs.getInt(KEY_HDR10P_SCREEN_GAIN_PCT, s.screenGainPct),
+                SCREEN_GAIN_PCT_MIN, SCREEN_GAIN_PCT_MAX);
+        s.dvScreenSizeInches = clamp(prefs.getInt(KEY_DV_SCREEN_SIZE_INCHES, s.screenSizeInches),
+                SCREEN_SIZE_MIN, SCREEN_SIZE_MAX);
+        s.dvScreenGainPct = clamp(prefs.getInt(KEY_DV_SCREEN_GAIN_PCT, s.screenGainPct),
+                SCREEN_GAIN_PCT_MIN, SCREEN_GAIN_PCT_MAX);
         s.hdrLookMode = clamp(prefs.getInt(KEY_HDR_LOOK_MODE, LOOK_STANDARD), LOOK_DARK, LOOK_BRIGHT);
         s.sdrLookMode = clamp(prefs.getInt(KEY_SDR_LOOK_MODE, LOOK_STANDARD), LOOK_DARK, LOOK_BRIGHT);
         s.blockNativeDble = prefs.getBoolean(KEY_BLOCK_NATIVE_DBLE, true);
@@ -775,8 +878,16 @@ public final class ConfigStore {
                 .putInt(KEY_LOW_LASER_RED_TRIM, clamp(s.lowLaserRedTrimPct, RGB_TRIM_MIN, RGB_TRIM_MAX))
                 .putInt(KEY_LOW_LASER_GREEN_TRIM, clamp(s.lowLaserGreenTrimPct, RGB_TRIM_MIN, RGB_TRIM_MAX))
                 .putInt(KEY_LOW_LASER_BLUE_TRIM, clamp(s.lowLaserBlueTrimPct, RGB_TRIM_MIN, RGB_TRIM_MAX))
-                .putInt(KEY_SCREEN_SIZE_INCHES, clamp(s.screenSizeInches, SCREEN_SIZE_MIN, SCREEN_SIZE_MAX))
-                .putInt(KEY_SCREEN_GAIN_PCT, clamp(s.screenGainPct, SCREEN_GAIN_PCT_MIN, SCREEN_GAIN_PCT_MAX))
+                .putInt(KEY_SCREEN_SIZE_INCHES, clamp(s.hdrScreenSizeInches, SCREEN_SIZE_MIN, SCREEN_SIZE_MAX))
+                .putInt(KEY_SCREEN_GAIN_PCT, clamp(s.hdrScreenGainPct, SCREEN_GAIN_PCT_MIN, SCREEN_GAIN_PCT_MAX))
+                .putInt(KEY_SDR_SCREEN_SIZE_INCHES, clamp(s.sdrScreenSizeInches, SCREEN_SIZE_MIN, SCREEN_SIZE_MAX))
+                .putInt(KEY_SDR_SCREEN_GAIN_PCT, clamp(s.sdrScreenGainPct, SCREEN_GAIN_PCT_MIN, SCREEN_GAIN_PCT_MAX))
+                .putInt(KEY_HDR_SCREEN_SIZE_INCHES, clamp(s.hdrScreenSizeInches, SCREEN_SIZE_MIN, SCREEN_SIZE_MAX))
+                .putInt(KEY_HDR_SCREEN_GAIN_PCT, clamp(s.hdrScreenGainPct, SCREEN_GAIN_PCT_MIN, SCREEN_GAIN_PCT_MAX))
+                .putInt(KEY_HDR10P_SCREEN_SIZE_INCHES, clamp(s.hdr10pScreenSizeInches, SCREEN_SIZE_MIN, SCREEN_SIZE_MAX))
+                .putInt(KEY_HDR10P_SCREEN_GAIN_PCT, clamp(s.hdr10pScreenGainPct, SCREEN_GAIN_PCT_MIN, SCREEN_GAIN_PCT_MAX))
+                .putInt(KEY_DV_SCREEN_SIZE_INCHES, clamp(s.dvScreenSizeInches, SCREEN_SIZE_MIN, SCREEN_SIZE_MAX))
+                .putInt(KEY_DV_SCREEN_GAIN_PCT, clamp(s.dvScreenGainPct, SCREEN_GAIN_PCT_MIN, SCREEN_GAIN_PCT_MAX))
                 .putInt(KEY_HDR_LOOK_MODE, clamp(s.hdrLookMode, LOOK_DARK, LOOK_BRIGHT))
                 .putInt(KEY_SDR_LOOK_MODE, clamp(s.sdrLookMode, LOOK_DARK, LOOK_BRIGHT))
                 .putBoolean(KEY_BLOCK_NATIVE_DBLE, s.blockNativeDble)
@@ -1053,8 +1164,8 @@ public final class ConfigStore {
 
     public static void applyScreenLookBaseline(Settings s, int profile, boolean updateKnee, boolean updatePeakNits) {
         boolean isHdr = isHdrProfile(profile);
-        double peakNits = computeScreenPeakNits(s.screenSizeInches, s.screenGainPct, s.irisMode);
-        if (updatePeakNits) {
+        double peakNits = computeScreenPeakNits(s.screenSizeInches(profile), s.screenGainPct(profile), s.irisMode);
+        if (updatePeakNits && profile == PROFILE_HDR10) {
             s.measuredPeakNits = clamp((int) Math.round(peakNits), PEAK_NITS_MIN, PEAK_NITS_MAX);
         }
         int idx = clamp(s.irisMode, 0, IRIS_COUNT - 1);
@@ -1127,6 +1238,12 @@ public final class ConfigStore {
     }
 
     public static void applyScreenBaselineBoth(Settings s, boolean updateKnee) {
+        if (s.screenSizeInches != s.hdrScreenSizeInches) {
+            s.setAllScreenSizeInches(s.screenSizeInches);
+        }
+        if (s.screenGainPct != s.hdrScreenGainPct) {
+            s.setAllScreenGainPct(s.screenGainPct);
+        }
         applyScreenLookBaseline(s, PROFILE_HDR10, updateKnee, true);
         applyScreenLookBaseline(s, PROFILE_SDR, updateKnee, false);
         applyScreenLookBaseline(s, PROFILE_HDR10_PLUS, updateKnee, false);

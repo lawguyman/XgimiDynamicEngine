@@ -45,9 +45,9 @@ public final class WebControlServer {
         default ProfilePresets getProfilePresets() { return ProfilePresets.defaults(getSettings()); }
         default void updateProfilePresets(ProfilePresets presets) {}
         default boolean setDolbyVisionPicMode(int mode) { return false; }
-        default String checkUpdatesJson(boolean forceRefresh) { return ReleaseUpdater.emptyStatusJson("1.10.0"); }
+        default String checkUpdatesJson(boolean forceRefresh) { return ReleaseUpdater.emptyStatusJson("1.11.0"); }
         default String startUpdateActionJson(String action, String tag) { return "{\"error\":\"Updates unavailable\"}"; }
-        default String getUpdateStateJson() { return ReleaseUpdater.emptyStatusJson("1.10.0"); }
+        default String getUpdateStateJson() { return ReleaseUpdater.emptyStatusJson("1.11.0"); }
     }
 
     private static final String COOKIE_NAME = "XGIMI_SID";
@@ -260,7 +260,7 @@ public final class WebControlServer {
             }
             if ("GET".equals(method) && "/api/discover".equals(path)) {
                 sendJson(out, 200,
-                        "{\"app\":\"XgimiDynamicEngine\",\"device\":\"XGIMI Titan Noir\",\"version\":\"1.10.0\",\"port\":"
+                        "{\"app\":\"XgimiDynamicEngine\",\"device\":\"XGIMI Titan Noir\",\"version\":\"1.11.0\",\"port\":"
                                 + getPort() + ",\"pinRequired\":" + isPinRequired() + "}",
                         null);
                 return;
@@ -268,7 +268,7 @@ public final class WebControlServer {
             if ("GET".equals(method) && "/api/auth".equals(path)) {
                 boolean pinOn = isPinRequired();
                 boolean authed = !pinOn || isSessionValid(sid);
-                sendJson(out, 200, "{\"authenticated\":" + authed + ",\"pinEnabled\":" + pinOn + ",\"version\":\"1.10.0\"}", null);
+                sendJson(out, 200, "{\"authenticated\":" + authed + ",\"pinEnabled\":" + pinOn + ",\"version\":\"1.11.0\"}", null);
                 return;
             }
             if ("POST".equals(method) && "/api/login".equals(path)) {
@@ -908,12 +908,20 @@ public final class WebControlServer {
         if (s == null) s = new ConfigStore.Settings();
         if (t == null) t = new DynamicEngineService.TelemetrySnapshot();
         StringBuilder sb = new StringBuilder(5600);
-        sb.append("{\"version\":\"1.10.0\",\"bypass\":").append(bypassActive).append(",\"settings\":{");
+        sb.append("{\"version\":\"1.11.0\",\"bypass\":").append(bypassActive).append(",\"settings\":{");
         sb.append("\"enabled\":").append(s.enabled);
         sb.append(",\"bypass\":").append(bypassActive);
         sb.append(",\"webUiPinEnabled\":").append(s.isWebPinActive());
-        sb.append(",\"screenSizeInches\":").append(s.screenSizeInches);
-        sb.append(",\"screenGainPct\":").append(s.screenGainPct);
+        sb.append(",\"screenSizeInches\":").append(s.hdrScreenSizeInches);
+        sb.append(",\"screenGainPct\":").append(s.hdrScreenGainPct);
+        sb.append(",\"sdrScreenSizeInches\":").append(s.sdrScreenSizeInches);
+        sb.append(",\"sdrScreenGainPct\":").append(s.sdrScreenGainPct);
+        sb.append(",\"hdrScreenSizeInches\":").append(s.hdrScreenSizeInches);
+        sb.append(",\"hdrScreenGainPct\":").append(s.hdrScreenGainPct);
+        sb.append(",\"hdr10pScreenSizeInches\":").append(s.hdr10pScreenSizeInches);
+        sb.append(",\"hdr10pScreenGainPct\":").append(s.hdr10pScreenGainPct);
+        sb.append(",\"dvScreenSizeInches\":").append(s.dvScreenSizeInches);
+        sb.append(",\"dvScreenGainPct\":").append(s.dvScreenGainPct);
         sb.append(",\"hdrLookMode\":").append(s.hdrLookMode);
         sb.append(",\"hdr10pLookMode\":").append(s.hdr10pLookMode);
         sb.append(",\"dvLookMode\":").append(s.dvLookMode);
@@ -1266,7 +1274,7 @@ public final class WebControlServer {
             "<body>\n" +
             "<div class=\"wrap\">\n" +
             "  <div class=\"hdr\">\n" +
-            "    <div><div class=\"title\">XGIMI Titan Noir Dynamic Engine</div><div class=\"sub\">v1.10.0 &bull; Screen-Calibrated HDR10 / SDR Remote</div></div>\n" +
+            "    <div><div class=\"title\">XGIMI Titan Noir Dynamic Engine</div><div class=\"sub\">v1.11.0 &bull; Screen-Calibrated HDR10 / SDR Remote</div></div>\n" +
             "    <button id=\"btnLogout\" class=\"hidden\" style=\"flex:0 0 auto;padding:7px 12px;font-size:12px;\">Lock</button>\n" +
             "  </div>\n" +
             "";
@@ -1412,7 +1420,7 @@ public final class WebControlServer {
             "          <div class=\"gloss-sec\">General Setup</div>\n" +
             "          <div class=\"gloss-item\"><div class=\"gloss-head\">Engine ON / OFF <span class=\"tier t-gen\">General</span></div><div class=\"gloss-desc\">Master switch for real-time dynamic laser dimming and gamma compensation.</div><div class=\"gloss-tip\">When OFF, the projector returns to normal factory laser level and a flat LUT while keeping this Web Remote reachable.</div></div>\n" +
             "          <div class=\"gloss-item\"><div class=\"gloss-head\">A/B Compare: App vs Stock (DBLE &amp; Dynamic Tone Mapping) <span class=\"tier t-gen\">General</span></div><div class=\"gloss-desc\">One-tap visual comparison between this app and the projector&rsquo;s built-in dynamic processing.</div><div class=\"gloss-tip\"><b>App:</b> Engine active, native DBLE &amp; Dynamic Tone Mapping OFF. <b>Stock:</b> Engine paused, native DBLE &amp; Dynamic Tone Mapping ON. Note: Stock DBLE runs inside the FPGA, so Android cannot display Stock&rsquo;s live dimmed laser number.</div></div>\n" +
-            "          <div class=\"gloss-item\"><div class=\"gloss-head\">Screen Size (100&Prime;&ndash;200&Prime;) &amp; Screen Gain (0.60&ndash;1.50) <span class=\"tier t-adv\">Advanced</span></div><div class=\"gloss-desc\">Located under <b>Advanced &amp; Diagnostics</b>. Defines your real screen area and reflectivity so the app calculates your true peak brightness in nits and foot-Lamberts (fL), and auto-syncs straight into Dolby Vision&rsquo;s DM4 tone mapper.</div><div class=\"gloss-tip\">Bigger or lower-gain screens get gentler dimming and a higher knee; smaller or higher-gain screens get deeper dimming for OLED-like blacks.</div></div>\n" +
+            "          <div class=\"gloss-item\"><div class=\"gloss-head\">Screen Size (100&Prime;&ndash;200&Prime;) &amp; Screen Gain (0.60&ndash;1.50) <span class=\"tier t-adv\">Advanced</span></div><div class=\"gloss-desc\">Located under <b>Advanced &amp; Diagnostics</b> and stored <b>independently per mode</b> (SDR, HDR10, HDR10+, Dolby Vision). Defines your screen area and gain so each profile calculates its own peak nits, foot-Lamberts (fL), and dimming baseline; Dolby Vision&rsquo;s setting also auto-syncs straight into DM4&rsquo;s tone mapper.</div><div class=\"gloss-tip\">Bigger or lower-gain screens get gentler dimming and a higher knee; smaller or higher-gain screens get deeper dimming for OLED-like blacks.</div></div>\n" +
             "          <div class=\"gloss-item\"><div class=\"gloss-head\">Dolby Vision &amp; HDR10+ Support <span class=\"tier t-gen\">General</span></div><div class=\"gloss-desc\">Dedicated <b>HDR10+</b> and <b>Dolby Vision</b> tabs keep every format&rsquo;s Look, Toe, Knee, and 3 Preset slots completely independent from HDR10 and SDR.</div><div class=\"gloss-tip\">Dolby Vision DM4 screen size &amp; gain auto-sync from <b>General</b>, and the <b>Dolby Vision Picture Mode</b> switcher (Bright / Dark Soft / Custom) lives right at the top of the <b>Dolby Vision</b> tab.</div></div>\n" +
             "          <div class=\"gloss-item\"><div class=\"gloss-head\">HDR10 Tone Mapping (Engine DTM vs XGIMI Native DTM) &amp; ST.2084 Track <span class=\"tier t-gen\">HDR10</span></div><div class=\"gloss-desc\">Choose between <b>Engine DTM</b> (native DTM OFF; our app handles laser dimming and highlight shoulder downstream) or <b>XGIMI Native DTM</b> (turns the projector&rsquo;s upstream DTM ON to recover 717&ndash;4,000+ nit highlights while using a gentler adaptive knee downstream).</div><div class=\"gloss-tip\">With Engine DTM selected, <b>ST.2084 Track (0&ndash;717n)</b> inverts the H0063 static curve from <code>HDR.ini</code> so 0&ndash;717 nits track true ST.2084 PQ. With XGIMI Native DTM selected, use <b>Midtone Anchor</b> (pull down DTM&rsquo;s lifted midtones) and <b>Highlight Roll-off</b> (softer vs. punchier 51%&ndash;100% shoulder) to dial in the picture.</div></div>\n" +
             "          <div class=\"gloss-item\"><div class=\"gloss-head\">Projector Iris Setting (Controls Physical Iris) <span class=\"tier t-gen\">General</span></div><div class=\"gloss-desc\">Directly moves the Titan Noir&rsquo;s motorized iris and recalculates your brightness baseline automatically: <b>f/2.0</b> (3,481 lm), <b>f/3.0</b> (3,008 lm), <b>Dynamic Iris</b> (2,900 lm), <b>f/4.0</b> (2,620 lm), <b>f/5.5</b> (1,830 lm), <b>f/7.0</b> (811 lm).</div><div class=\"gloss-tip\">Also auto-syncs if you change the iris in the projector&rsquo;s own Settings menu. Dynamic Iris coordinates a safer floor (&ge;45) and max gain (&le;4.5x).</div></div>\n" +
@@ -1519,7 +1527,7 @@ public final class WebControlServer {
             "          <button id=\"dvBtn1\" onclick=\"setDolbyMode(1)\">Dark (Soft)</button>\n" +
             "          <button id=\"dvBtn2\" onclick=\"setDolbyMode(2)\">Custom</button>\n" +
             "        </div>\n" +
-            "        <div class=\"hint\" style=\"margin-bottom:0;\">Dolby Vision has its own independent Look, Toe, Knee, and Presets. DM4 screen size &amp; gain auto-sync from <b>Advanced &amp; Diagnostics</b>, and the adaptive knee stays gentler so highlights aren&rsquo;t double-compressed.</div>\n" +
+            "        <div class=\"hint\" style=\"margin-bottom:0;\">Dolby Vision has its own independent Screen Size &amp; Gain, Look, Toe, Knee, and Presets. DM4 screen size &amp; gain auto-sync from <b>Advanced &amp; Diagnostics</b> without affecting SDR, HDR10, or HDR10+.</div>\n" +
             "      </div>\n" +
             "      <div id=\"hdr10pNote\" class=\"card hidden\" style=\"padding:10px 12px;border-color:#264653;\">\n" +
             "        <div class=\"sub\" style=\"color:var(--cyan);\"><b>HDR10+ Independent Profile</b> &mdash; Settings and presets here are separate from HDR10, Dolby Vision, and SDR. The adaptive knee stays gentler so HDR10+&rsquo;s per-scene tone mapping isn&rsquo;t double-compressed.</div>\n" +
@@ -1634,7 +1642,13 @@ public final class WebControlServer {
             "          </div>\n" +
             "        </details>\n" +
             "        <div id=\"screenCalibSec\" class=\"adv-sec\">\n" +
-            "          <div class=\"label\">Screen Size &amp; Gain Calibration</div>\n" +
+            "          <div class=\"label\"><span id=\"profTag6\">SDR</span> Screen Size &amp; Gain Calibration</div>\n" +
+            "          <div class=\"row\" style=\"margin-bottom:8px;\">\n" +
+            "            <button id=\"scTabSdr\" onclick=\"selectTab('sdr',false)\">SDR</button>\n" +
+            "            <button id=\"scTabHdr\" onclick=\"selectTab('hdr',false)\">HDR10</button>\n" +
+            "            <button id=\"scTabHdr10p\" onclick=\"selectTab('hdr10p',false)\">HDR10+</button>\n" +
+            "            <button id=\"scTabDv\" onclick=\"selectTab('dv',false)\">Dolby Vision</button>\n" +
+            "          </div>\n" +
             "          <div class=\"label\" style=\"margin-top:4px;margin-bottom:2px;\">Screen Size (16:9 Diagonal)</div>\n" +
             "          <div class=\"sld-row\">\n" +
             "            <span class=\"sub\">100&Prime;</span>\n" +
@@ -1643,12 +1657,12 @@ public final class WebControlServer {
             "            <span id=\"lblScreenSize\" class=\"sld-val\">120&Prime;</span>\n" +
             "          </div>\n" +
             "          <div class=\"row\" style=\"margin-bottom:8px;\">\n" +
-            "            <button data-set=\"screenSizeInches\" data-val=\"100\">100&Prime;</button>\n" +
-            "            <button data-set=\"screenSizeInches\" data-val=\"120\">120&Prime;</button>\n" +
-            "            <button data-set=\"screenSizeInches\" data-val=\"135\">135&Prime;</button>\n" +
-            "            <button data-set=\"screenSizeInches\" data-val=\"150\">150&Prime;</button>\n" +
-            "            <button data-set=\"screenSizeInches\" data-val=\"180\">180&Prime;</button>\n" +
-            "            <button data-set=\"screenSizeInches\" data-val=\"200\">200&Prime;</button>\n" +
+            "            <button data-pset=\"ScreenSizeInches\" data-val=\"100\">100&Prime;</button>\n" +
+            "            <button data-pset=\"ScreenSizeInches\" data-val=\"120\">120&Prime;</button>\n" +
+            "            <button data-pset=\"ScreenSizeInches\" data-val=\"135\">135&Prime;</button>\n" +
+            "            <button data-pset=\"ScreenSizeInches\" data-val=\"150\">150&Prime;</button>\n" +
+            "            <button data-pset=\"ScreenSizeInches\" data-val=\"180\">180&Prime;</button>\n" +
+            "            <button data-pset=\"ScreenSizeInches\" data-val=\"200\">200&Prime;</button>\n" +
             "          </div>\n" +
             "          <div class=\"label\" style=\"margin-bottom:2px;\">Screen Gain</div>\n" +
             "          <div class=\"sld-row\">\n" +
@@ -1658,12 +1672,13 @@ public final class WebControlServer {
             "            <span id=\"lblScreenGain\" class=\"sld-val\">1.00</span>\n" +
             "          </div>\n" +
             "          <div class=\"row\">\n" +
-            "            <button data-set=\"screenGainPct\" data-val=\"60\">0.6</button>\n" +
-            "            <button data-set=\"screenGainPct\" data-val=\"80\">0.8</button>\n" +
-            "            <button data-set=\"screenGainPct\" data-val=\"100\">1.0</button>\n" +
-            "            <button data-set=\"screenGainPct\" data-val=\"110\">1.1</button>\n" +
-            "            <button data-set=\"screenGainPct\" data-val=\"130\">1.3</button>\n" +
+            "            <button data-pset=\"ScreenGainPct\" data-val=\"60\">0.6</button>\n" +
+            "            <button data-pset=\"ScreenGainPct\" data-val=\"80\">0.8</button>\n" +
+            "            <button data-pset=\"ScreenGainPct\" data-val=\"100\">1.0</button>\n" +
+            "            <button data-pset=\"ScreenGainPct\" data-val=\"110\">1.1</button>\n" +
+            "            <button data-pset=\"ScreenGainPct\" data-val=\"130\">1.3</button>\n" +
             "          </div>\n" +
+            "          <div class=\"hint\" style=\"margin-bottom:0;\">Saved independently per mode (SDR, HDR10, HDR10+, Dolby Vision). Dolby Vision&rsquo;s setting also syncs directly to DM4 Tmax.</div>\n" +
             "        </div>\n" +
             "        <div class=\"adv-sec\">\n" +
             "          <div class=\"label\">Transition Speeds</div>\n" +
@@ -1760,7 +1775,7 @@ public final class WebControlServer {
             "          </div>\n" +
             "        </div>\n" +
             "        <div id=\"updatesSec\" class=\"adv-sec\">\n" +
-            "          <div class=\"label\">App Updates &amp; Version Manager<span id=\"lblCurVer\" style=\"float:right;color:var(--acc);text-transform:none;letter-spacing:0;\">Installed: v1.10.0</span></div>\n" +
+            "          <div class=\"label\">App Updates &amp; Version Manager<span id=\"lblCurVer\" style=\"float:right;color:var(--acc);text-transform:none;letter-spacing:0;\">Installed: v1.11.0</span></div>\n" +
             "          <div class=\"row\" style=\"margin-bottom:6px;\">\n" +
             "            <button id=\"btnCheckUpdates\" onclick=\"checkGitHubUpdates()\">Check GitHub for Updates</button>\n" +
             "          </div>\n" +
@@ -1863,7 +1878,7 @@ public final class WebControlServer {
             "}\n" +
             "function renderUpdateState(d){\n" +
             "  if(!d)return;updState=d;\n" +
-            "  const cv=$('lblCurVer');if(cv)cv.textContent='Installed: v'+(d.currentVersion||'1.10.0');\n" +
+            "  const cv=$('lblCurVer');if(cv)cv.textContent='Installed: v'+(d.currentVersion||'1.11.0');\n" +
             "  const stEl=$('lblUpdateStatus');\n" +
             "  const list=d.releases||[];\n" +
             "  if(stEl){\n" +
@@ -2103,27 +2118,29 @@ public final class WebControlServer {
             "    renderCfg(st);\n" +
             "  }catch(e){$('appMsg').textContent=e.message;}\n" +
             "}\n" +
+            "function profScreenSize(s,p){const k=(p||'sdr')+'ScreenSizeInches';return Number((s&&s[k]!=null)?s[k]:((s&&s.screenSizeInches!=null)?s.screenSizeInches:120));}\n" +
+            "function profScreenGain(s,p){const k=(p||'sdr')+'ScreenGainPct';return Number((s&&s[k]!=null)?s[k]:((s&&s.screenGainPct!=null)?s.screenGainPct:100));}\n" +
             "function renderBaselineLabels(s){\n" +
-            "  const sz=sizeDragging?Number($('screenSizeSlider').value):(s.screenSizeInches||120);\n" +
-            "  const gp=gainDragging?Number($('screenGainSlider').value):(s.screenGainPct||100);\n" +
+            "  const ep=isProfName(editProf)?editProf:'sdr';\n" +
+            "  const sz=sizeDragging?Number($('screenSizeSlider').value):profScreenSize(s,ep);\n" +
+            "  const gp=gainDragging?Number($('screenGainSlider').value):profScreenGain(s,ep);\n" +
             "  const im=(s.irisMode!=null)?Number(s.irisMode):2;\n" +
             "  if(!sizeDragging){$('screenSizeSlider').value=sz;}\n" +
             "  $('lblScreenSize').textContent=sz+'\"';\n" +
             "  if(!gainDragging){$('screenGainSlider').value=gp;}\n" +
             "  $('lblScreenGain').textContent=(gp/100).toFixed(2);\n" +
             "  const hLk=lookIdx(s.hdrLookMode),sLk=lookIdx(s.sdrLookMode);\n" +
-            "  const hb=calcBaselinePreview(sz,gp,im,true,hLk);\n" +
-            "  const sb=calcBaselinePreview(sz,gp,im,false,sLk);\n" +
+            "  const hb=calcBaselinePreview(ep==='hdr'?sz:profScreenSize(s,'hdr'),ep==='hdr'?gp:profScreenGain(s,'hdr'),im,true,hLk);\n" +
+            "  const sb=calcBaselinePreview(ep==='sdr'?sz:profScreenSize(s,'sdr'),ep==='sdr'?gp:profScreenGain(s,'sdr'),im,false,sLk);\n" +
+            "  const lk=lookIdx(s[pKey('LookMode')]);\n" +
+            "  const b=calcBaselinePreview(sz,gp,im,ep!=='sdr',lk);\n" +
+            "  if(ep==='hdr10p'||ep==='dv')b.knee=Math.min(90,b.knee+4);\n" +
             "  const pk=$('lblBaselinePeak');\n" +
-            "  if(pk)pk.textContent='Est. Peak: ~'+Math.round(hb.nits)+' nits ('+hb.fl.toFixed(1)+' fL) • '+IRIS_LBL[im]+' ('+hb.lm.toLocaleString()+' lm)';\n" +
+            "  if(pk)pk.textContent=PROF_META[ep].lbl+' Est. Peak: ~'+Math.round(b.nits)+' nits ('+b.fl.toFixed(1)+' fL) • '+IRIS_LBL[im]+' ('+b.lm.toLocaleString()+' lm)';\n" +
             "  const bc=$('lblBaselineCalc');\n" +
-            "  if(bc)bc.textContent='HDR '+LOOK_LBL[hLk]+': Floor '+hb.floor+' / '+hb.gain.toFixed(1)+'x  •  SDR '+LOOK_LBL[sLk]+': Floor '+sb.floor+' / '+sb.gain.toFixed(1)+'x';\n" +
+            "  if(bc)bc.textContent='HDR10 '+LOOK_LBL[hLk]+': Floor '+hb.floor+' / '+hb.gain.toFixed(1)+'x  •  SDR '+LOOK_LBL[sLk]+': Floor '+sb.floor+' / '+sb.gain.toFixed(1)+'x';\n" +
             "  const ld=$('lblLookDerived');\n" +
             "  if(ld){\n" +
-            "    const ep=isProfName(editProf)?editProf:'sdr';\n" +
-            "    const lk=lookIdx(s[pKey('LookMode')]);\n" +
-            "    const b=calcBaselinePreview(sz,gp,im,ep!=='sdr',lk);\n" +
-            "    if(ep==='hdr10p'||ep==='dv')b.knee=Math.min(90,b.knee+4);\n" +
             "    ld.textContent=sz+'\" '+(gp/100).toFixed(2)+'G @ '+IRIS_LBL[im]+' (~'+Math.round(b.nits)+' nits) → '+PROF_META[ep].lbl+' '+LOOK_LBL[lk]+': Floor '+b.floor+' • Max '+b.gain.toFixed(1)+'x • Rec Knee '+b.knee+'%';\n" +
             "  }\n" +
             "}\n" +
@@ -2134,11 +2151,15 @@ public final class WebControlServer {
             "  if(followTv){editProf=liveProf;}\n" +
             "  const isGlobal=(setupTab==='global'),isPresets=(setupTab==='presets'),isGloss=(setupTab==='glossary');\n" +
             "  const pfx=PROF_META[editProf]?PROF_META[editProf].lbl:'SDR';\n" +
-            "  ['profTag1','profTag2','profTag3','profTag5'].forEach(id=>{const el=$(id);if(el)el.textContent=pfx;});\n" +
+            "  ['profTag1','profTag2','profTag3','profTag5','profTag6'].forEach(id=>{const el=$(id);if(el)el.textContent=pfx;});\n" +
             "  $('tabSdr').textContent='SDR'+(liveProf==='sdr'?' •':'');$('tabSdr').className=(editProf==='sdr')?'on':'';\n" +
             "  $('tabHdr').textContent='HDR10'+(liveProf==='hdr'?' •':'');$('tabHdr').className=(editProf==='hdr')?'on':'';\n" +
             "  $('tabHdr10p').textContent='HDR10+'+(liveProf==='hdr10p'?' •':'');$('tabHdr10p').className=(editProf==='hdr10p')?'on':'';\n" +
             "  $('tabDv').textContent='Dolby Vision'+(liveProf==='dv'?' •':'');$('tabDv').className=(editProf==='dv')?'on':'';\n" +
+            "  if($('scTabSdr'))$('scTabSdr').className=(editProf==='sdr')?'on':'';\n" +
+            "  if($('scTabHdr'))$('scTabHdr').className=(editProf==='hdr')?'on':'';\n" +
+            "  if($('scTabHdr10p'))$('scTabHdr10p').className=(editProf==='hdr10p')?'on':'';\n" +
+            "  if($('scTabDv'))$('scTabDv').className=(editProf==='dv')?'on':'';\n" +
             "  $('tabGlobal').className=isGlobal?'on':'';\n" +
             "  $('tabPresets').className=isPresets?'on':'';\n" +
             "  $('tabGlossary').className=isGloss?'on':'';\n" +
@@ -2434,7 +2455,8 @@ public final class WebControlServer {
             "  const st2084Preview=(useH0063&&!!s.hdr10St2084TrackEnabled);\n" +
             "  const effMode=isHdr?'eotf':eotfMode;\n" +
             "  const bypass=live&&!!(t&&t.bypass),blank=live&&!!(t&&t.blanked);\n" +
-            "  const peakNits=Math.max(15,(live?t.peakNits:s.measuredPeakNits)||170);\n" +
+            "  const estPeak=(editProf==='hdr')?(s.measuredPeakNits||170):calcBaselinePreview(profScreenSize(s,editProf),profScreenGain(s,editProf),(s.irisMode!=null)?Number(s.irisMode):2,isHdr,lookIdx(s[pKey('LookMode')])).nits;\n" +
+            "  const peakNits=Math.max(15,(live?t.peakNits:estPeak)||170);\n" +
             "  const curSdrMode=live?(t.sdrLutMode||0):(s.sdrLutMode||0);\n" +
             "  const isDynGamma=!isHdr&&curSdrMode===1;\n" +
             "  const optL=live?(blank?0:(bypass?1:(t.optRatio||1))):1;\n" +
@@ -2641,24 +2663,29 @@ public final class WebControlServer {
             "function syncDataSetButtons(key,val){\n" +
             "  document.querySelectorAll('button[data-set=\"'+key+'\"]').forEach(b=>b.classList.toggle('on',Number(b.getAttribute('data-val'))===val));\n" +
             "}\n" +
+            "function syncDataPsetButtons(suffix,val){\n" +
+            "  document.querySelectorAll('button[data-pset=\"'+suffix+'\"]').forEach(b=>b.classList.toggle('on',Number(b.getAttribute('data-val'))===val));\n" +
+            "}\n" +
             "function finishSizeDrag(force){\n" +
             "  if(!sizeDragging&&!force)return;\n" +
             "  sizeDragging=false;clearTimeout(sizeTimer);\n" +
             "  const v=Number($('screenSizeSlider').value);\n" +
-            "  if(force||!cfgState||!cfgState.settings||cfgState.settings.screenSizeInches!==v){patch({screenSizeInches:v});}\n" +
+            "  const k=pKey('ScreenSizeInches');\n" +
+            "  if(force||!cfgState||!cfgState.settings||cfgState.settings[k]!==v){const o={};o[k]=v;patch(o);}\n" +
             "}\n" +
             "function finishGainDrag(force){\n" +
             "  if(!gainDragging&&!force)return;\n" +
             "  gainDragging=false;clearTimeout(gainTimer);\n" +
             "  const v=Number($('screenGainSlider').value);\n" +
-            "  if(force||!cfgState||!cfgState.settings||cfgState.settings.screenGainPct!==v){patch({screenGainPct:v});}\n" +
+            "  const k=pKey('ScreenGainPct');\n" +
+            "  if(force||!cfgState||!cfgState.settings||cfgState.settings[k]!==v){const o={};o[k]=v;patch(o);}\n" +
             "}\n" +
             "$('screenSizeSlider').oninput=()=>{\n" +
             "  sizeDragging=true;\n" +
             "  const v=Number($('screenSizeSlider').value);\n" +
-            "  syncDataSetButtons('screenSizeInches',v);\n" +
+            "  syncDataPsetButtons('ScreenSizeInches',v);\n" +
             "  if(cfgState)renderBaselineLabels(cfgState.settings);\n" +
-            "  clearTimeout(sizeTimer);sizeTimer=setTimeout(()=>patch({screenSizeInches:Number($('screenSizeSlider').value)}),90);\n" +
+            "  clearTimeout(sizeTimer);sizeTimer=setTimeout(()=>{const o={};o[pKey('ScreenSizeInches')]=Number($('screenSizeSlider').value);patch(o);},90);\n" +
             "};\n" +
             "$('screenSizeSlider').onchange=()=>finishSizeDrag(true);\n" +
             "$('screenSizeSlider').onpointerup=()=>finishSizeDrag(false);\n" +
@@ -2667,9 +2694,9 @@ public final class WebControlServer {
             "$('screenGainSlider').oninput=()=>{\n" +
             "  gainDragging=true;\n" +
             "  const v=Number($('screenGainSlider').value);\n" +
-            "  syncDataSetButtons('screenGainPct',v);\n" +
+            "  syncDataPsetButtons('ScreenGainPct',v);\n" +
             "  if(cfgState)renderBaselineLabels(cfgState.settings);\n" +
-            "  clearTimeout(gainTimer);gainTimer=setTimeout(()=>patch({screenGainPct:Number($('screenGainSlider').value)}),90);\n" +
+            "  clearTimeout(gainTimer);gainTimer=setTimeout(()=>{const o={};o[pKey('ScreenGainPct')]=Number($('screenGainSlider').value);patch(o);},90);\n" +
             "};\n" +
             "$('screenGainSlider').onchange=()=>finishGainDrag(true);\n" +
             "$('screenGainSlider').onpointerup=()=>finishGainDrag(false);\n" +

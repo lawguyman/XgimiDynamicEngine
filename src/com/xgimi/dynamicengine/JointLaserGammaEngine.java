@@ -295,18 +295,19 @@ public final class JointLaserGammaEngine {
                     safeCeiling, safeFloor, isHdr, hdrType, cfg, 0.0, 0);
         }
 
-        // 1. Linearize pre-LUT scene stats (PQ normalized to measuredPeakNits in HDR10, gamma 2.2 in SDR)
+        // 1. Linearize pre-LUT scene stats (PQ normalized to profile peak nits in HDR, gamma 2.2 in SDR)
+        int profilePeakNits = cfg.measuredPeakNits(profile);
         double yApl = clamp01(m.linearAplPct / 100.0);
-        double yP90 = pctToLinear(m.p90LumaPct, isHdr, cfg.measuredPeakNits);
-        double yP95 = pctToLinear(m.p95LumaPct, isHdr, cfg.measuredPeakNits);
-        double yP995 = pctToLinear(m.p995LumaPct, isHdr, cfg.measuredPeakNits);
+        double yP90 = pctToLinear(m.p90LumaPct, isHdr, profilePeakNits);
+        double yP95 = pctToLinear(m.p95LumaPct, isHdr, profilePeakNits);
+        double yP995 = pctToLinear(m.p995LumaPct, isHdr, profilePeakNits);
 
         // Peak-RGB chroma headroom excess protection (stronger in HDR10 to protect bright speculars;
         // gentler in SDR so small saturated accents never drag dark-scene floors up)
         double yP95Peak = (m.p95PeakRgbPct > 0.0)
-                ? pctToLinear(m.p95PeakRgbPct, isHdr, cfg.measuredPeakNits) : yP95;
+                ? pctToLinear(m.p95PeakRgbPct, isHdr, profilePeakNits) : yP95;
         double yP995Peak = (m.p995PeakRgbPct > 0.0)
-                ? pctToLinear(m.p995PeakRgbPct, isHdr, cfg.measuredPeakNits) : yP995;
+                ? pctToLinear(m.p995PeakRgbPct, isHdr, profilePeakNits) : yP995;
         double p95ChromaW = isHdr ? 0.55 : 0.18;
         double p995ChromaW = isHdr ? 0.45 : 0.20;
         // FALL-weighted avgHighlights specular cap prevents tiny bright glints from dragging
@@ -381,7 +382,7 @@ public final class JointLaserGammaEngine {
 
         // Optional ANSI intra-frame optical scatter guard (computed every frame for telemetry;
         // clamps lRaw ONLY when cfg.opticalScatterGuardEnabled == true).
-        double wEff = Math.max(15.0, cfg.measuredPeakNits) * (safeCeiling / 1000.0);
+        double wEff = Math.max(15.0, profilePeakNits) * (safeCeiling / 1000.0);
         double kScatter = computeIntraFrameScatterCoeff(cfg.nativeContrastRatio, cfg.ansiContrastRatio);
         double bScatterNits = kScatter * (yApl * wEff);
         if (scatterGuardOn) {
@@ -401,7 +402,7 @@ public final class JointLaserGammaEngine {
         double tgtAntiClipKneeShift = 0.0;
         double tgtAntiClipAssist = 0.0;
         if (isHdr && cfg.hdrAntiClipEnabled) {
-            double displayPeak = Math.max(100.0, (double) cfg.measuredPeakNits);
+            double displayPeak = Math.max(100.0, (double) profilePeakNits);
             double fallNits = yApl * displayPeak;
             double scenePeakNits = (m.elbowPeakNits > 0.0)
                     ? m.elbowPeakNits
@@ -894,7 +895,7 @@ public final class JointLaserGammaEngine {
                 isHdr ? ConfigStore.SDR_LUT_KNEE_COMP : cfg.sdrLutMode,
                 cfg.kneeMode(profile),
                 cfg.manualKneeInputPct(profile) / 100.0,
-                cfg.measuredPeakNits,
+                cfg.measuredPeakNits(profile),
                 cfg.toeMode(profile),
                 effectiveDynHdr,
                 st2084Track,

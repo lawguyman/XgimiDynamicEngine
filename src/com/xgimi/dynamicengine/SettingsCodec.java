@@ -15,6 +15,10 @@ final class SettingsCodec {
     /** Machine calibration and display options: kept in backups, but never changed by a preset. */
     private static final Set<String> NOT_IN_PRESETS = new HashSet<>(Arrays.asList(
             "screenSizeInches", "screenGainPct",
+            "sdrScreenSizeInches", "sdrScreenGainPct",
+            "hdrScreenSizeInches", "hdrScreenGainPct",
+            "hdr10pScreenSizeInches", "hdr10pScreenGainPct",
+            "dvScreenSizeInches", "dvScreenGainPct",
             "measuredPeakNits", "laserCurveMode", "rgbTrimMode",
             "lowLaserRedTrimPct", "lowLaserGreenTrimPct", "lowLaserBlueTrimPct",
             "hudEnabled", "blockNativeDble",
@@ -33,8 +37,16 @@ final class SettingsCodec {
     /** Everything worth backing up. The PIN, web port and engine on/off state are deliberately left out. */
     private static Map<String, Object> toMap(ConfigStore.Settings s) {
         Map<String, Object> m = new LinkedHashMap<>();
-        m.put("screenSizeInches", s.screenSizeInches);
-        m.put("screenGainPct", s.screenGainPct);
+        m.put("screenSizeInches", s.hdrScreenSizeInches);
+        m.put("screenGainPct", s.hdrScreenGainPct);
+        m.put("sdrScreenSizeInches", s.sdrScreenSizeInches);
+        m.put("sdrScreenGainPct", s.sdrScreenGainPct);
+        m.put("hdrScreenSizeInches", s.hdrScreenSizeInches);
+        m.put("hdrScreenGainPct", s.hdrScreenGainPct);
+        m.put("hdr10pScreenSizeInches", s.hdr10pScreenSizeInches);
+        m.put("hdr10pScreenGainPct", s.hdr10pScreenGainPct);
+        m.put("dvScreenSizeInches", s.dvScreenSizeInches);
+        m.put("dvScreenGainPct", s.dvScreenGainPct);
         m.put("hdrLookMode", s.hdrLookMode);
         m.put("hdr10pLookMode", s.hdr10pLookMode);
         m.put("dvLookMode", s.dvLookMode);
@@ -193,6 +205,10 @@ final class SettingsCodec {
             next.enabled = v;
         }
         boolean screenChanged = false;
+        boolean sdrScreenChanged = false;
+        boolean hdrScreenChanged = false;
+        boolean hdr10pScreenChanged = false;
+        boolean dvScreenChanged = false;
         boolean hdrLookChanged = false;
         boolean hdr10pLookChanged = false;
         boolean dvLookChanged = false;
@@ -200,14 +216,62 @@ final class SettingsCodec {
         if (json.containsKey("screenSizeInches")) {
             Integer v = asInt(json.get("screenSizeInches"));
             if (v == null) return "Invalid screenSizeInches";
-            next.screenSizeInches = ConfigStore.clamp(v, ConfigStore.SCREEN_SIZE_MIN, ConfigStore.SCREEN_SIZE_MAX);
+            next.setAllScreenSizeInches(v);
             screenChanged = true;
         }
         if (json.containsKey("screenGainPct")) {
             Integer v = asInt(json.get("screenGainPct"));
             if (v == null) return "Invalid screenGainPct";
-            next.screenGainPct = ConfigStore.clamp(v, ConfigStore.SCREEN_GAIN_PCT_MIN, ConfigStore.SCREEN_GAIN_PCT_MAX);
+            next.setAllScreenGainPct(v);
             screenChanged = true;
+        }
+        if (json.containsKey("sdrScreenSizeInches")) {
+            Integer v = asInt(json.get("sdrScreenSizeInches"));
+            if (v == null) return "Invalid sdrScreenSizeInches";
+            next.setScreenSizeInches(ConfigStore.PROFILE_SDR, v);
+            sdrScreenChanged = true;
+        }
+        if (json.containsKey("sdrScreenGainPct")) {
+            Integer v = asInt(json.get("sdrScreenGainPct"));
+            if (v == null) return "Invalid sdrScreenGainPct";
+            next.setScreenGainPct(ConfigStore.PROFILE_SDR, v);
+            sdrScreenChanged = true;
+        }
+        if (json.containsKey("hdrScreenSizeInches")) {
+            Integer v = asInt(json.get("hdrScreenSizeInches"));
+            if (v == null) return "Invalid hdrScreenSizeInches";
+            next.setScreenSizeInches(ConfigStore.PROFILE_HDR10, v);
+            hdrScreenChanged = true;
+        }
+        if (json.containsKey("hdrScreenGainPct")) {
+            Integer v = asInt(json.get("hdrScreenGainPct"));
+            if (v == null) return "Invalid hdrScreenGainPct";
+            next.setScreenGainPct(ConfigStore.PROFILE_HDR10, v);
+            hdrScreenChanged = true;
+        }
+        if (json.containsKey("hdr10pScreenSizeInches")) {
+            Integer v = asInt(json.get("hdr10pScreenSizeInches"));
+            if (v == null) return "Invalid hdr10pScreenSizeInches";
+            next.setScreenSizeInches(ConfigStore.PROFILE_HDR10_PLUS, v);
+            hdr10pScreenChanged = true;
+        }
+        if (json.containsKey("hdr10pScreenGainPct")) {
+            Integer v = asInt(json.get("hdr10pScreenGainPct"));
+            if (v == null) return "Invalid hdr10pScreenGainPct";
+            next.setScreenGainPct(ConfigStore.PROFILE_HDR10_PLUS, v);
+            hdr10pScreenChanged = true;
+        }
+        if (json.containsKey("dvScreenSizeInches")) {
+            Integer v = asInt(json.get("dvScreenSizeInches"));
+            if (v == null) return "Invalid dvScreenSizeInches";
+            next.setScreenSizeInches(ConfigStore.PROFILE_DOLBY_VISION, v);
+            dvScreenChanged = true;
+        }
+        if (json.containsKey("dvScreenGainPct")) {
+            Integer v = asInt(json.get("dvScreenGainPct"));
+            if (v == null) return "Invalid dvScreenGainPct";
+            next.setScreenGainPct(ConfigStore.PROFILE_DOLBY_VISION, v);
+            dvScreenChanged = true;
         }
         if (json.containsKey("hdrLookMode")) {
             Integer v = asInt(json.get("hdrLookMode"));
@@ -276,6 +340,19 @@ final class SettingsCodec {
         if (screenChanged && !json.containsKey("hdrDimmingFloor")
                 && !json.containsKey("sdrDimmingFloor") && !json.containsKey("measuredPeakNits")) {
             ConfigStore.applyScreenBaselineBoth(next, false);
+        } else {
+            if (hdrScreenChanged && !json.containsKey("hdrDimmingFloor")) {
+                ConfigStore.applyScreenLookBaseline(next, ConfigStore.PROFILE_HDR10, false, !json.containsKey("measuredPeakNits"));
+            }
+            if (sdrScreenChanged && !json.containsKey("sdrDimmingFloor")) {
+                ConfigStore.applyScreenLookBaseline(next, ConfigStore.PROFILE_SDR, false, false);
+            }
+            if (hdr10pScreenChanged && !json.containsKey("hdr10pDimmingFloor")) {
+                ConfigStore.applyScreenLookBaseline(next, ConfigStore.PROFILE_HDR10_PLUS, false, false);
+            }
+            if (dvScreenChanged && !json.containsKey("dvDimmingFloor")) {
+                ConfigStore.applyScreenLookBaseline(next, ConfigStore.PROFILE_DOLBY_VISION, false, false);
+            }
         }
         if (hdrLookChanged && !json.containsKey("hdrDimmingFloor")) {
             ConfigStore.applyScreenLookBaseline(next, ConfigStore.PROFILE_HDR10, !json.containsKey("hdrHighlightKneePct"), false);
