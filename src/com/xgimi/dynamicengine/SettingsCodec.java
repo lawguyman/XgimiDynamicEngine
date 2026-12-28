@@ -58,6 +58,7 @@ final class SettingsCodec {
         m.put("hdrToeMode", s.hdrToeMode);
         m.put("hdr10UseNativeDtm", s.hdr10UseNativeDtm);
         m.put("hdr10St2084TrackEnabled", s.hdr10St2084TrackEnabled);
+        m.put("hdrAntiClipEnabled", s.hdrAntiClipEnabled);
         m.put("hdr10NativeDtmMidtonePct", s.hdr10NativeDtmMidtonePct);
         m.put("hdr10NativeDtmHighlightPct", s.hdr10NativeDtmHighlightPct);
         m.put("hdr10pDimmingFloor", s.hdr10pDimmingFloor);
@@ -384,6 +385,11 @@ final class SettingsCodec {
             Boolean v = asBool(json.get("hdr10St2084TrackEnabled"));
             if (v == null) return "Invalid hdr10St2084TrackEnabled";
             next.hdr10St2084TrackEnabled = v;
+        }
+        if (json.containsKey("hdrAntiClipEnabled")) {
+            Boolean v = asBool(json.get("hdrAntiClipEnabled"));
+            if (v == null) return "Invalid hdrAntiClipEnabled";
+            next.hdrAntiClipEnabled = v;
         }
         if (json.containsKey("hdr10NativeDtmMidtonePct")) {
             Integer v = asInt(json.get("hdr10NativeDtmMidtonePct"));

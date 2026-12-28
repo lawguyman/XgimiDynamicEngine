@@ -174,6 +174,7 @@ public final class ConfigStore {
     private static final String KEY_HDR_TOE_MODE = "hdr_toe_mode";
     private static final String KEY_HDR10_USE_NATIVE_DTM = "hdr10_use_native_dtm";
     private static final String KEY_HDR10_ST2084_TRACK = "hdr10_st2084_track";
+    private static final String KEY_HDR_ANTI_CLIP = "hdr_anti_clip_enabled";
     private static final String KEY_HDR10_NATIVE_DTM_MIDTONE = "hdr10_native_dtm_midtone_pct";
     private static final String KEY_HDR10_NATIVE_DTM_HIGHLIGHT = "hdr10_native_dtm_highlight_pct";
 
@@ -271,6 +272,7 @@ public final class ConfigStore {
         public int hdrToeMode = TOE_MODE_CONSTANT;
         public boolean hdr10UseNativeDtm = false;
         public boolean hdr10St2084TrackEnabled = false;
+        public boolean hdrAntiClipEnabled = false;
         public int hdr10NativeDtmMidtonePct = 0;   // -20..+20
         public int hdr10NativeDtmHighlightPct = 0; // -20..+20
         public int measuredPeakNits = 170;       // 15..500 (HDR10 PQ reference)
@@ -493,6 +495,7 @@ public final class ConfigStore {
             s.hdrToeMode = hdrToeMode;
             s.hdr10UseNativeDtm = hdr10UseNativeDtm;
             s.hdr10St2084TrackEnabled = hdr10St2084TrackEnabled;
+            s.hdrAntiClipEnabled = hdrAntiClipEnabled;
             s.hdr10NativeDtmMidtonePct = hdr10NativeDtmMidtonePct;
             s.hdr10NativeDtmHighlightPct = hdr10NativeDtmHighlightPct;
             s.measuredPeakNits = measuredPeakNits;
@@ -605,6 +608,7 @@ public final class ConfigStore {
                 TOE_MODE_CONSTANT, TOE_MODE_DYNAMIC);
         s.hdr10UseNativeDtm = prefs.getBoolean(KEY_HDR10_USE_NATIVE_DTM, false);
         s.hdr10St2084TrackEnabled = prefs.getBoolean(KEY_HDR10_ST2084_TRACK, false);
+        s.hdrAntiClipEnabled = prefs.getBoolean(KEY_HDR_ANTI_CLIP, false);
         s.hdr10NativeDtmMidtonePct = clamp(prefs.getInt(KEY_HDR10_NATIVE_DTM_MIDTONE, 0),
                 LOW_END_LUT_MIN, LOW_END_LUT_MAX);
         s.hdr10NativeDtmHighlightPct = clamp(prefs.getInt(KEY_HDR10_NATIVE_DTM_HIGHLIGHT, 0),
@@ -730,6 +734,7 @@ public final class ConfigStore {
                 .putInt(KEY_HDR_TOE_MODE, clamp(s.hdrToeMode, TOE_MODE_CONSTANT, TOE_MODE_DYNAMIC))
                 .putBoolean(KEY_HDR10_USE_NATIVE_DTM, s.hdr10UseNativeDtm)
                 .putBoolean(KEY_HDR10_ST2084_TRACK, s.hdr10St2084TrackEnabled)
+                .putBoolean(KEY_HDR_ANTI_CLIP, s.hdrAntiClipEnabled)
                 .putInt(KEY_HDR10_NATIVE_DTM_MIDTONE, clamp(s.hdr10NativeDtmMidtonePct, LOW_END_LUT_MIN, LOW_END_LUT_MAX))
                 .putInt(KEY_HDR10_NATIVE_DTM_HIGHLIGHT, clamp(s.hdr10NativeDtmHighlightPct, LOW_END_LUT_MIN, LOW_END_LUT_MAX))
                 .putInt(KEY_MEASURED_PEAK_NITS, clamp(s.measuredPeakNits, PEAK_NITS_MIN, PEAK_NITS_MAX))

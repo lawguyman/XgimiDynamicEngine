@@ -96,6 +96,87 @@ public final class VssLumaCapture implements AutoCloseable {
         return 10000.0 * Math.pow(num / den, 1.0 / PQ_M1);
     }
 
+    /**
+     * Top-1% CDF geometric elbow detector (madVR-inspired dynamic clipping).
+     * Trims tiny (<0.5%) specular spikes back toward the elbow luminance while leaving
+     * broad (>0.5%) bright highlights untouched, capped at 4,000 nits.
+     */
+    static double computeHdrElbowPeakNits(int[] hist256, int sampleCount) {
+        if (hist256 == null || hist256.length < 256 || sampleCount <= 0) return 0.0;
+        double[] cdf = new double[256];
+        double inv = 100.0 / (double) sampleCount;
+        long acc = 0L;
+        int peakBin = 0;
+        double cdfAt75 = 0.0;
+        for (int i = 0; i < 256; i++) {
+            int c = hist256[i];
+            if (c > 0) {
+                acc += c;
+                peakBin = i;
+            }
+            cdf[i] = acc * inv;
+            if (LUT_LINEAR_PQ_NITS[i] <= 75.0) {
+                cdfAt75 = cdf[i];
+            }
+        }
+        double peakNits = LUT_LINEAR_PQ_NITS[peakBin];
+        if (peakNits <= 100.0) return peakNits;
+
+        int tailStart = 0;
+        for (int i = peakBin; i >= 0; i--) {
+            if (cdf[i] <= 99.0 || LUT_LINEAR_PQ_NITS[i] <= 100.0) {
+                tailStart = i;
+                break;
+            }
+        }
+        double spanCdf = Math.max(1e-6, cdf[peakBin] - cdf[tailStart]);
+        double startNits = LUT_LINEAR_PQ_NITS[tailStart];
+        double spanNits = Math.max(1.0, peakNits - startNits);
+
+        int bestBin = -1;
+        double bestAngle = 180.0;
+        for (int b = tailStart + 1; b < peakBin; b++) {
+            if (hist256[b] == 0) continue;
+            double bNits = LUT_LINEAR_PQ_NITS[b];
+            double dx1 = (cdf[b] - cdf[tailStart]) / spanCdf;
+            double dy1 = (bNits - startNits) / spanNits;
+            double dx2 = (cdf[peakBin] - cdf[b]) / spanCdf;
+            double dy2 = (peakNits - bNits) / spanNits;
+            if (dy2 * dx1 <= dy1 * dx2) continue;
+            double len1 = Math.sqrt(dx1 * dx1 + dy1 * dy1);
+            double len2 = Math.sqrt(dx2 * dx2 + dy2 * dy2);
+            if (len1 <= 1e-9 || len2 <= 1e-9) continue;
+            double cosA = (dx1 * dx2 + dy1 * dy2) / (len1 * len2);
+            if (cosA < -1.0) cosA = -1.0;
+            if (cosA > 1.0) cosA = 1.0;
+            double angleDeg = 180.0 - Math.toDegrees(Math.acos(cosA));
+            if (angleDeg < bestAngle) {
+                bestAngle = angleDeg;
+                bestBin = b;
+            }
+        }
+        double cappedPeak = Math.min(4000.0, peakNits);
+        if (bestBin >= 0 && bestAngle < 160.0) {
+            double elbowNits = Math.max(100.0, LUT_LINEAR_PQ_NITS[bestBin]);
+            double tailPct = Math.max(0.0, 100.0 - cdf[bestBin]);
+            double wArea = (0.50 - tailPct) / 0.20;
+            if (wArea < 0.0) wArea = 0.0;
+            else if (wArea > 1.0) wArea = 1.0;
+            double bodyPct = Math.max(0.0, cdf[bestBin] - cdfAt75);
+            double wCtx;
+            if (tailPct <= 1e-6) {
+                wCtx = 1.0;
+            } else {
+                wCtx = ((bodyPct / tailPct) - 5.0) / 5.0;
+                if (wCtx < 0.0) wCtx = 0.0;
+                else if (wCtx > 1.0) wCtx = 1.0;
+            }
+            double blend = wArea * wCtx;
+            return Math.min(4000.0, peakNits - (peakNits - elbowNits) * blend);
+        }
+        return cappedPeak;
+    }
+
     private static final String[] CANDIDATE_JARS = {
             "/vendor/framework/com.mediatek.VSSCapture.jar",
             "/system_ext/framework/com.mediatek.VSSCapture.jar",
@@ -931,6 +1012,17 @@ public final class VssLumaCapture implements AutoCloseable {
 
             out.linearAplPct = linSum / sampleCount;
             out.avgHighlightLinearPct = (top10Count > 0) ? (top10LinSum / top10Count) : out.linearAplPct;
+            if (isHdr) {
+                out.elbowPeakNits = computeHdrElbowPeakNits(hist256, sampleCount);
+                int broadHighCount = 0;
+                for (int i = 0; i < 256; i++) {
+                    if (LUT_LINEAR_PQ_NITS[i] >= 240.0) broadHighCount += hist256[i];
+                }
+                out.broadHighFrac = (double) broadHighCount / sampleCount;
+            } else {
+                out.elbowPeakNits = 0.0;
+                out.broadHighFrac = 0.0;
+            }
             out.meanCieLStar = lstarSum / sampleCount;
             out.p10LumaPct = (p10 * 100.0) / 255.0;
             out.medianLumaPct = (p50 * 100.0) / 255.0;

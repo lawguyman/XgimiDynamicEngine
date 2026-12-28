@@ -45,9 +45,9 @@ public final class WebControlServer {
         default ProfilePresets getProfilePresets() { return ProfilePresets.defaults(getSettings()); }
         default void updateProfilePresets(ProfilePresets presets) {}
         default boolean setDolbyVisionPicMode(int mode) { return false; }
-        default String checkUpdatesJson(boolean forceRefresh) { return ReleaseUpdater.emptyStatusJson("1.9.0"); }
+        default String checkUpdatesJson(boolean forceRefresh) { return ReleaseUpdater.emptyStatusJson("1.10.0"); }
         default String startUpdateActionJson(String action, String tag) { return "{\"error\":\"Updates unavailable\"}"; }
-        default String getUpdateStateJson() { return ReleaseUpdater.emptyStatusJson("1.9.0"); }
+        default String getUpdateStateJson() { return ReleaseUpdater.emptyStatusJson("1.10.0"); }
     }
 
     private static final String COOKIE_NAME = "XGIMI_SID";
@@ -260,7 +260,7 @@ public final class WebControlServer {
             }
             if ("GET".equals(method) && "/api/discover".equals(path)) {
                 sendJson(out, 200,
-                        "{\"app\":\"XgimiDynamicEngine\",\"device\":\"XGIMI Titan Noir\",\"version\":\"1.9.0\",\"port\":"
+                        "{\"app\":\"XgimiDynamicEngine\",\"device\":\"XGIMI Titan Noir\",\"version\":\"1.10.0\",\"port\":"
                                 + getPort() + ",\"pinRequired\":" + isPinRequired() + "}",
                         null);
                 return;
@@ -268,7 +268,7 @@ public final class WebControlServer {
             if ("GET".equals(method) && "/api/auth".equals(path)) {
                 boolean pinOn = isPinRequired();
                 boolean authed = !pinOn || isSessionValid(sid);
-                sendJson(out, 200, "{\"authenticated\":" + authed + ",\"pinEnabled\":" + pinOn + ",\"version\":\"1.9.0\"}", null);
+                sendJson(out, 200, "{\"authenticated\":" + authed + ",\"pinEnabled\":" + pinOn + ",\"version\":\"1.10.0\"}", null);
                 return;
             }
             if ("POST".equals(method) && "/api/login".equals(path)) {
@@ -908,7 +908,7 @@ public final class WebControlServer {
         if (s == null) s = new ConfigStore.Settings();
         if (t == null) t = new DynamicEngineService.TelemetrySnapshot();
         StringBuilder sb = new StringBuilder(5600);
-        sb.append("{\"version\":\"1.9.0\",\"bypass\":").append(bypassActive).append(",\"settings\":{");
+        sb.append("{\"version\":\"1.10.0\",\"bypass\":").append(bypassActive).append(",\"settings\":{");
         sb.append("\"enabled\":").append(s.enabled);
         sb.append(",\"bypass\":").append(bypassActive);
         sb.append(",\"webUiPinEnabled\":").append(s.isWebPinActive());
@@ -939,6 +939,7 @@ public final class WebControlServer {
         sb.append(",\"hdrToeMode\":").append(s.hdrToeMode);
         sb.append(",\"hdr10UseNativeDtm\":").append(s.hdr10UseNativeDtm);
         sb.append(",\"hdr10St2084TrackEnabled\":").append(s.hdr10St2084TrackEnabled);
+        sb.append(",\"hdrAntiClipEnabled\":").append(s.hdrAntiClipEnabled);
         sb.append(",\"hdr10NativeDtmMidtonePct\":").append(s.hdr10NativeDtmMidtonePct);
         sb.append(",\"hdr10NativeDtmHighlightPct\":").append(s.hdr10NativeDtmHighlightPct);
         sb.append(",\"hdr10pDimmingFloor\":").append(s.hdr10pDimmingFloor);
@@ -1265,7 +1266,7 @@ public final class WebControlServer {
             "<body>\n" +
             "<div class=\"wrap\">\n" +
             "  <div class=\"hdr\">\n" +
-            "    <div><div class=\"title\">XGIMI Titan Noir Dynamic Engine</div><div class=\"sub\">v1.9.0 &bull; Screen-Calibrated HDR10 / SDR Remote</div></div>\n" +
+            "    <div><div class=\"title\">XGIMI Titan Noir Dynamic Engine</div><div class=\"sub\">v1.10.0 &bull; Screen-Calibrated HDR10 / SDR Remote</div></div>\n" +
             "    <button id=\"btnLogout\" class=\"hidden\" style=\"flex:0 0 auto;padding:7px 12px;font-size:12px;\">Lock</button>\n" +
             "  </div>\n" +
             "";
@@ -1427,6 +1428,7 @@ public final class WebControlServer {
             "          <div class=\"gloss-item\"><div class=\"gloss-head\">EOTF / Gamma Graph <span class=\"tier t-gen\">General</span></div><div class=\"gloss-desc\">Live curve showing how input video maps to light on screen. Gray = reference, Violet = dynamic base, Teal = your live adjusted curve.</div><div class=\"gloss-tip\">On SDR, switch between <b>EOTF/Gamma</b>, <b>0-20% Toe</b> (shadow zoom), and <b>Eff Gamma</b>.</div></div>\n" +
             "          <div class=\"gloss-item\"><div class=\"gloss-head\">Shadow Brightness (Toe &mdash; Constant vs Dynamic) <span class=\"tier t-gen\">General</span></div><div class=\"gloss-desc\">Brightens (+) or deepens (&minus;) just-above-black shadow detail (1%&ndash;15%) without lifting pure black.</div><div class=\"gloss-tip\"><b>Constant</b> applies to all scenes. <b>Dynamic (Dark Scenes)</b> keeps bright scenes untouched and fades your Toe adjustment in only as the laser dims. Tap the number next to the slider to reset to 0.</div></div>\n" +
             "          <div class=\"gloss-item\"><div class=\"gloss-head\">Highlight Knee (Adaptive vs Manual) <span class=\"tier t-spec\">Specific</span></div><div class=\"gloss-desc\">Controls where bright highlights softly roll off so white clouds and lamps don&rsquo;t clip while the laser is dimmed.</div><div class=\"gloss-tip\"><b>Adaptive</b> scales automatically with laser headroom; <b>Manual</b> lets you pick the exact input % where roll-off begins. Tap the value to reset.</div></div>\n" +
+            "          <div class=\"gloss-item\"><div class=\"gloss-head\">Anti-Clip <span class=\"tier t-spec\">HDR</span></div><div class=\"gloss-desc\">Uses a top-1% CDF geometric elbow to trim tiny (&lt;0.5%) specular spikes while keeping broad bright highlights (&gt;0.5%) untouched, plus FALL-adaptive shoulder softening and automatic Native DTM high-nit roll-off assist.</div><div class=\"gloss-tip\">Toggle ON if bright 1,500&ndash;4,000+ nit HDR clouds, snow, or skies look clipped. Leaves everyday dim HDR scenes uncompressed.</div></div>\n" +
             "          <div class=\"gloss-sec\">Advanced &amp; Diagnostics</div>\n" +
             "          <div class=\"gloss-item\"><div class=\"gloss-head\">Live Histogram, Waveform &amp; Telemetry <span class=\"tier t-adv\">Advanced</span></div><div class=\"gloss-desc\">Real-time video scopes showing pixel brightness distribution plus a 15-second laser/LUT timeline with Pause, Scrub, and Record WebM.</div></div>\n" +
             "          <div class=\"gloss-item\"><div class=\"gloss-head\">Transition Speeds &amp; FFTB Sensitivity <span class=\"tier t-adv\">Advanced</span></div><div class=\"gloss-desc\">Fine-tune how fast the laser ramps up (Brighten) vs. dims down (Dim), and how dark a frame must be before FFTB triggers.</div></div>\n" +
@@ -1567,6 +1569,12 @@ public final class WebControlServer {
             "            <span id=\"lblKnee\" class=\"sld-val\" style=\"color:var(--amber);cursor:pointer;\" onclick=\"resetKnee()\" title=\"Tap to reset\">75%</span>\n" +
             "          </div>\n" +
             "          <div id=\"lblKneeInfo\" class=\"sub\">Adaptive headroom &mdash; auto-scales with laser dimming.</div>\n" +
+            "          <div id=\"antiClipRow\" class=\"hidden\" style=\"border-top:1px solid var(--border);margin-top:10px;padding-top:10px;\">\n" +
+            "            <div class=\"row\" style=\"margin-bottom:4px;\">\n" +
+            "              <button id=\"btnAntiClip\" data-k=\"hdrAntiClipEnabled\">Anti-Clip: OFF</button>\n" +
+            "            </div>\n" +
+            "            <div class=\"sub\">Top-1% CDF elbow trims tiny (&lt;0.5%) specular spikes while softening broad high-nit highlights to prevent HDR clipping.</div>\n" +
+            "          </div>\n" +
             "        </div>\n" +
             "      </div>\n" +
             "    </div>\n" +
@@ -1752,7 +1760,7 @@ public final class WebControlServer {
             "          </div>\n" +
             "        </div>\n" +
             "        <div id=\"updatesSec\" class=\"adv-sec\">\n" +
-            "          <div class=\"label\">App Updates &amp; Version Manager<span id=\"lblCurVer\" style=\"float:right;color:var(--acc);text-transform:none;letter-spacing:0;\">Installed: v1.9.0</span></div>\n" +
+            "          <div class=\"label\">App Updates &amp; Version Manager<span id=\"lblCurVer\" style=\"float:right;color:var(--acc);text-transform:none;letter-spacing:0;\">Installed: v1.10.0</span></div>\n" +
             "          <div class=\"row\" style=\"margin-bottom:6px;\">\n" +
             "            <button id=\"btnCheckUpdates\" onclick=\"checkGitHubUpdates()\">Check GitHub for Updates</button>\n" +
             "          </div>\n" +
@@ -1855,7 +1863,7 @@ public final class WebControlServer {
             "}\n" +
             "function renderUpdateState(d){\n" +
             "  if(!d)return;updState=d;\n" +
-            "  const cv=$('lblCurVer');if(cv)cv.textContent='Installed: v'+(d.currentVersion||'1.9.0');\n" +
+            "  const cv=$('lblCurVer');if(cv)cv.textContent='Installed: v'+(d.currentVersion||'1.10.0');\n" +
             "  const stEl=$('lblUpdateStatus');\n" +
             "  const list=d.releases||[];\n" +
             "  if(stEl){\n" +
@@ -2182,6 +2190,8 @@ public final class WebControlServer {
             "  $('btnHdr10pLut').textContent='HDR10+ LUT Comp: '+(s.hdr10pLutCompensationEnabled?'ON':'OFF');$('btnHdr10pLut').className=s.hdr10pLutCompensationEnabled?'on':'';\n" +
             "  $('btnDvLut').textContent='Dolby Vision LUT: '+(s.dvLutCompensationEnabled?'ON':'OFF');$('btnDvLut').className=s.dvLutCompensationEnabled?'on':'';\n" +
             "  $('btnFftb').textContent='Fade-to-Black (FFTB): '+(s.fftbEnabled?'ON':'OFF');$('btnFftb').className=s.fftbEnabled?'on':'';\n" +
+            "  const acr=$('antiClipRow');if(acr)acr.classList.toggle('hidden',editProf==='sdr');\n" +
+            "  const bac=$('btnAntiClip');if(bac){bac.textContent='Anti-Clip: '+(s.hdrAntiClipEnabled?'ON':'OFF');bac.className=s.hdrAntiClipEnabled?'on':'';}\n" +
             "  renderPinState(s);\n" +
             "  const le=s[pKey('LowEndLutLiftPct')]||0;\n" +
             "  if(!lowEndDragging){$('lowEndSlider').value=le;$('lblLowEnd').textContent=fmtSigned(le);}\n" +
@@ -2732,7 +2742,7 @@ public final class WebControlServer {
             "$('pinInput').addEventListener('keydown',e=>{if(e.key==='Enter')$('btnLogin').click();});\n" +
             "$('newPinInput').addEventListener('keydown',e=>{if(e.key==='Enter')saveCustomPin();});\n" +
             "$('btnLogout').onclick=async()=>{const d=await fetch('/api/logout',{method:'POST',credentials:'same-origin'}).then(r=>r.json()).catch(()=>({}));showAuth(!!d.authenticated,!!d.pinEnabled);};\n" +
-            "['btnMaster','btnBypass','btnHud','btnBlockDble','btnScatterGuard','btnFftb','btnAutoIris'].forEach(id=>{\n" +
+            "['btnMaster','btnBypass','btnHud','btnBlockDble','btnScatterGuard','btnFftb','btnAutoIris','btnAntiClip'].forEach(id=>{\n" +
             "  $(id).onclick=()=>{if(!cfgState)return;const k=$(id).getAttribute('data-k');const o={};o[k]=(k==='bypass')?!cfgState.bypass:!cfgState.settings[k];patch(o);};\n" +
             "});\n" +
             "document.querySelectorAll('button[data-pset]').forEach(b=>{\n" +

@@ -440,6 +440,9 @@ public final class DynamicLutSolver {
                     double m = spanIn / spanOut;
                     y = knee + spanOut * ((m * t) / (1.0 + (m - 1.0) * t));
                 }
+                if (nativeDtmHighlightPct != 0) {
+                    y = applyNativeDtmShaping(y, 0, nativeDtmHighlightPct);
+                }
                 int q = (int) Math.round(clamp(y, 0.0, 1.0) * MAX_LUT_VAL);
                 if (q < lut[i - 1]) q = lut[i - 1];
                 if (q > MAX_LUT_VAL) q = MAX_LUT_VAL;
@@ -452,8 +455,8 @@ public final class DynamicLutSolver {
             return new Result(lut, safeL, linearGain, uMax, knee, false);
         }
 
-        boolean useNativeDtmShape = isHdr && isDynamicHdr
-                && (nativeDtmMidtonePct != 0 || nativeDtmHighlightPct != 0);
+        boolean useNativeDtmShape = isHdr
+                && ((isDynamicHdr && nativeDtmMidtonePct != 0) || nativeDtmHighlightPct != 0);
         if (linearGain < 1.001 && shadowExpand == ConfigStore.SHADOW_OFF
                 && Math.abs(lowLiftCoeff) < 1e-4 && !useNativeDtmShape) {
             return new Result(buildIdentityLut(), safeL, 1.0, 1.0, 1.0, true);
@@ -515,7 +518,8 @@ public final class DynamicLutSolver {
             }
             xShaped = clamp(xShaped, 0.0, 1.0);
             if (useNativeDtmShape) {
-                xShaped = applyNativeDtmShaping(xShaped, nativeDtmMidtonePct, nativeDtmHighlightPct);
+                xShaped = applyNativeDtmShaping(xShaped,
+                        isDynamicHdr ? nativeDtmMidtonePct : 0, nativeDtmHighlightPct);
             }
 
             double y;

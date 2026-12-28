@@ -147,6 +147,8 @@ public final class JointLaserGammaEngine {
     private double fadeInPeakApl = 0.0;
     private double prevDemandY = -1.0;
     private double flickerRisk = 0.0;
+    private double smoothedAntiClipAssist = 0.0;
+    private double smoothedAntiClipKneeShift = 0.0;
 
     // Last ramp, so advance() can continue it between captured frames
     private boolean rampActive = false;
@@ -154,6 +156,8 @@ public final class JointLaserGammaEngine {
     private double rampFloor;
     private double rampAntiPump;
     private double rampFlickerRisk;
+    private double rampAntiClipKneeShift = 0.0;
+    private int rampAntiClipDtmHiDelta = 0;
     private double rampRawL;
     private double rampDemandY;
     private double rampScatterNits;
@@ -197,6 +201,10 @@ public final class JointLaserGammaEngine {
         prevDemandY = -1.0;
         flickerRisk = 0.0;
         rampFlickerRisk = 0.0;
+        smoothedAntiClipAssist = 0.0;
+        smoothedAntiClipKneeShift = 0.0;
+        rampAntiClipKneeShift = 0.0;
+        rampAntiClipDtmHiDelta = 0;
     }
 
     /** Releases static UI hold and bypasses deadband/median lag for the next step after a user setting change. */
@@ -214,6 +222,10 @@ public final class JointLaserGammaEngine {
         prevDemandY = -1.0;
         flickerRisk = 0.0;
         rampFlickerRisk = 0.0;
+        smoothedAntiClipAssist = 0.0;
+        smoothedAntiClipKneeShift = 0.0;
+        rampAntiClipKneeShift = 0.0;
+        rampAntiClipDtmHiDelta = 0;
         rawLCount = 0;
         rawLPos = 0;
         logVel = 0.0;
@@ -280,7 +292,7 @@ public final class JointLaserGammaEngine {
                     ? Math.min(250.0, (double) (nowMs - lastTickMs)) : 40.0);
             lastTickMs = nowMs;
             return buildResult(1.0, smoothedL, 1.0, 0.0, false, 0.0, subtitleCapBlend, false, dynIris,
-                    safeCeiling, safeFloor, isHdr, hdrType, cfg);
+                    safeCeiling, safeFloor, isHdr, hdrType, cfg, 0.0, 0);
         }
 
         // 1. Linearize pre-LUT scene stats (PQ normalized to measuredPeakNits in HDR10, gamma 2.2 in SDR)
@@ -384,6 +396,29 @@ public final class JointLaserGammaEngine {
 
         boolean nonBlackFrame = (m.maxRgb > 32) || (m.linearAplPct > 0.2);
 
+        boolean isDynHdrFmt = XgimiHardwareBridge.isDynamicHdrFormat(hdrType);
+        boolean nativeDtmOn = (profile == ConfigStore.PROFILE_HDR10 && cfg.hdr10UseNativeDtm);
+        double tgtAntiClipKneeShift = 0.0;
+        double tgtAntiClipAssist = 0.0;
+        if (isHdr && cfg.hdrAntiClipEnabled) {
+            double displayPeak = Math.max(100.0, (double) cfg.measuredPeakNits);
+            double fallNits = yApl * displayPeak;
+            double scenePeakNits = (m.elbowPeakNits > 0.0)
+                    ? m.elbowPeakNits
+                    : Math.min(4000.0, VssLumaCapture.pqCodeToNits(clamp01(m.p995LumaPct / 100.0)));
+            double dynTargetNits = clamp(displayPeak + 3.2 * fallNits + 1800.0 * m.broadHighFrac,
+                    displayPeak, Math.max(displayPeak, scenePeakNits));
+            double excessRatio = clamp01(Math.log(Math.max(1.0, dynTargetNits / displayPeak)) / Math.log(12.0));
+            tgtAntiClipKneeShift = (isDynHdrFmt || nativeDtmOn) ? (0.06 * excessRatio) : (0.12 * excessRatio);
+            if (nativeDtmOn) {
+                tgtAntiClipAssist = clamp01((scenePeakNits - 750.0) / 2250.0)
+                        * clamp01(0.35 + 2.2 * m.broadHighFrac + 0.008 * fallNits);
+            } else {
+                tgtAntiClipAssist = clamp01((dynTargetNits - displayPeak * 1.4) / 2200.0)
+                        * (isDynHdrFmt ? 0.45 : 0.75);
+            }
+        }
+
         // 2. First frame initialization
         if (smoothedL < 0.0) {
             smoothedL = lRaw;
@@ -398,6 +433,15 @@ public final class JointLaserGammaEngine {
             lastSceneAplPct = m.linearAplPct;
             prevDemandY = yDemand;
             flickerRisk = 0.0;
+            if (isHdr && cfg.hdrAntiClipEnabled) {
+                smoothedAntiClipKneeShift = tgtAntiClipKneeShift;
+                smoothedAntiClipAssist = tgtAntiClipAssist;
+            } else {
+                smoothedAntiClipKneeShift = 0.0;
+                smoothedAntiClipAssist = 0.0;
+            }
+            int initHiDelta = (isHdr && cfg.hdrAntiClipEnabled)
+                    ? -(int) Math.round((nativeDtmOn ? 12.0 : 9.0) * smoothedAntiClipAssist) : 0;
             fadeInActive = (m.linearAplPct < 0.04 && m.maxRgb <= 28);
             if (fadeInActive) {
                 fadeInPeakApl = m.linearAplPct;
@@ -406,7 +450,8 @@ public final class JointLaserGammaEngine {
             staticHoldLatched = false;
             subtitleCapBlend = subtitleOnlyBlack ? 1.0 : 0.0;
             return buildResult(lRaw, smoothedL, yDemand, bScatterNits, false, 0.0,
-                    subtitleCapBlend, false, dynIris, safeCeiling, safeFloor, isHdr, hdrType, cfg);
+                    subtitleCapBlend, false, dynIris, safeCeiling, safeFloor, isHdr, hdrType, cfg,
+                    smoothedAntiClipKneeShift, initHiDelta);
         }
 
         double dtMs = (lastTickMs > 0L)
@@ -575,10 +620,23 @@ public final class JointLaserGammaEngine {
         }
 
         // 5. Perceptual log-domain temporal slew (ALWAYS bounded, smoothly tapered out of cut window)
+        int antiClipHiDelta = 0;
+        if (isHdr && cfg.hdrAntiClipEnabled) {
+            double acTau = (cutBlend > 0.0) ? 240.0 : 650.0;
+            double acAlpha = 1.0 - Math.exp(-dtMs / acTau);
+            smoothedAntiClipKneeShift += acAlpha * (tgtAntiClipKneeShift - smoothedAntiClipKneeShift);
+            smoothedAntiClipAssist += acAlpha * (tgtAntiClipAssist - smoothedAntiClipAssist);
+            antiClipHiDelta = -(int) Math.round((nativeDtmOn ? 12.0 : 9.0) * smoothedAntiClipAssist);
+        } else {
+            smoothedAntiClipKneeShift = 0.0;
+            smoothedAntiClipAssist = 0.0;
+        }
         rampTarget = lEffectiveTarget;
         rampFloor = effectiveFloor;
         rampAntiPump = antiPump;
         rampFlickerRisk = flickerRisk;
+        rampAntiClipKneeShift = smoothedAntiClipKneeShift;
+        rampAntiClipDtmHiDelta = antiClipHiDelta;
         rampRawL = lRaw;
         rampDemandY = yDemand;
         rampScatterNits = bScatterNits;
@@ -692,7 +750,8 @@ public final class JointLaserGammaEngine {
 
     private StepResult rampResult(long nowMs) {
         StepResult res = buildResult(rampRawL, smoothedL, rampDemandY, rampScatterNits, nowMs < cutModeUntilMs, rampAntiPump,
-                subtitleCapBlend, rampStaticHold, rampDynIris, rampCeiling, rampFloorLaser, rampHdr, rampHdrType, rampCfg);
+                subtitleCapBlend, rampStaticHold, rampDynIris, rampCeiling, rampFloorLaser, rampHdr, rampHdrType, rampCfg,
+                rampAntiClipKneeShift, rampAntiClipDtmHiDelta);
         res.dissolveActive = (nowMs < dissolveModeUntilMs && nowMs >= cutModeUntilMs);
         return res;
     }
@@ -793,7 +852,9 @@ public final class JointLaserGammaEngine {
             int floorLaser,
             boolean isHdr,
             int hdrType,
-            ConfigStore.Settings cfg
+            ConfigStore.Settings cfg,
+            double antiClipKneeShift,
+            int antiClipDtmHiDelta
     ) {
         int laser = DynamicLutSolver.opticalToLaser(smoothedL, ceilingLaser, floorLaser, cfg.laserCurveMode);
         double appliedL = DynamicLutSolver.laserToOptical(laser, ceilingLaser, cfg.laserCurveMode);
@@ -816,14 +877,17 @@ public final class JointLaserGammaEngine {
                 && !cfg.hdr10UseNativeDtm && cfg.hdr10St2084TrackEnabled);
         int dtmMid = (profile == ConfigStore.PROFILE_HDR10 && cfg.hdr10UseNativeDtm)
                 ? cfg.hdr10NativeDtmMidtonePct : 0;
-        int dtmHi = (profile == ConfigStore.PROFILE_HDR10 && cfg.hdr10UseNativeDtm)
-                ? cfg.hdr10NativeDtmHighlightPct : 0;
+        int dtmHi = ConfigStore.clamp(
+                ((profile == ConfigStore.PROFILE_HDR10 && cfg.hdr10UseNativeDtm)
+                        ? cfg.hdr10NativeDtmHighlightPct : 0) + antiClipDtmHiDelta,
+                ConfigStore.LOW_END_LUT_MIN, ConfigStore.LOW_END_LUT_MAX);
+        double effKnee = clamp(cfg.highlightKneePct(profile) / 100.0 - antiClipKneeShift, 0.52, 0.90);
 
         DynamicLutSolver.Result lutRes = DynamicLutSolver.solve(
                 appliedL,
                 cfg.lutCompEnabled(profile),
                 maxGain,
-                cfg.highlightKneePct(profile) / 100.0,
+                effKnee,
                 ConfigStore.SHADOW_OFF,
                 isHdr,
                 cfg.lowEndLutLiftPct(profile),

@@ -20,6 +20,8 @@ public final class FrameMetrics {
     public double meanLumaPct;
     public double linearAplPct;         // Gamma 2.2 linearized optical APL (0..100%)
     public double avgHighlightLinearPct; // Mean linear brightness of top 10% active pixels (0..100%)
+    public double elbowPeakNits;        // Top-1% CDF elbow-clipped peak nits in HDR (0..4000)
+    public double broadHighFrac;        // Fraction of active HDR pixels >= 240 nits (0..1)
     public double meanCieLStar;         // Perceptual CIE 1976 L* lightness (0..100)
     public double p10LumaPct;
     public double medianLumaPct;
@@ -74,6 +76,8 @@ public final class FrameMetrics {
         meanLumaPct = 0.0;
         linearAplPct = 0.0;
         avgHighlightLinearPct = 0.0;
+        elbowPeakNits = 0.0;
+        broadHighFrac = 0.0;
         meanCieLStar = 0.0;
         p10LumaPct = 0.0;
         medianLumaPct = 0.0;
@@ -123,6 +127,8 @@ public final class FrameMetrics {
         c.meanLumaPct = meanLumaPct;
         c.linearAplPct = linearAplPct;
         c.avgHighlightLinearPct = avgHighlightLinearPct;
+        c.elbowPeakNits = elbowPeakNits;
+        c.broadHighFrac = broadHighFrac;
         c.meanCieLStar = meanCieLStar;
         c.p10LumaPct = p10LumaPct;
         c.medianLumaPct = medianLumaPct;
