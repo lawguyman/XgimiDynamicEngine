@@ -75,6 +75,7 @@ public final class DynamicEngineUnitTests {
         testReleaseUpdaterParsingVersionCompareAndWebApi();
         testMadVrInspiredSceneStability();
         testDynamicContrastActiveAreaAndSpecularCap();
+        testAntiClipToggleAndElbowLogic();
 
         System.out.printf(Locale.US, "\nSUMMARY: %d passed, %d failed\n", passed, failed);
         if (failed > 0) System.exit(1);
@@ -1325,11 +1326,11 @@ public final class DynamicEngineUnitTests {
                 String baseUrl = "http://127.0.0.1:" + server.getPort();
 
                 HttpResp html = httpCall(baseUrl, "GET", "/", null, null);
-                check("Web UI GET / returns 200 HTML with v1.9.0 screen baseline, 3-slot presets, Glossary & Advanced drawer",
+                check("Web UI GET / returns 200 HTML with v1.10.0 screen baseline, 3-slot presets, Glossary & Advanced drawer",
                         html.code == 200
                                 && html.body.contains("XGIMI Titan Noir Dynamic Engine")
                                 && html.body.contains("Enter your Web Remote PIN")
-                                && html.body.contains("v1.9.0")
+                                && html.body.contains("v1.10.0")
                                 && html.body.contains("screenSizeSlider")
                                 && html.body.contains("screenGainSlider")
                                 && html.body.contains("3,481 lm")
@@ -1384,10 +1385,10 @@ public final class DynamicEngineUnitTests {
                 check("Web UI unauth /api/status returns 401", unauth.code == 401);
 
                 HttpResp authPre = httpCall(baseUrl, "GET", "/api/auth", null, null);
-                check("Web UI /api/auth unauthenticated=false v1.9.0",
+                check("Web UI /api/auth unauthenticated=false v1.10.0",
                         authPre.code == 200
                                 && authPre.body.contains("\"authenticated\":false")
-                                && authPre.body.contains("\"version\":\"1.9.0\""));
+                                && authPre.body.contains("\"version\":\"1.10.0\""));
 
                 HttpResp loginOk = httpCall(baseUrl, "POST", "/api/login", "{\"pin\":\"482915\"}", null);
                 check("Web UI valid PIN login returns 200 + HttpOnly SameSite cookie",
@@ -2891,7 +2892,7 @@ public final class DynamicEngineUnitTests {
                                 && icon.code == 200 && icon.body.contains("<svg")
                                 && disc.code == 200
                                 && disc.body.contains("\"app\":\"XgimiDynamicEngine\"")
-                                && disc.body.contains("\"version\":\"1.9.0\"")
+                                && disc.body.contains("\"version\":\"1.10.0\"")
                                 && !disc.body.contains("2468"));
 
                 int optCode = 0;
@@ -3298,5 +3299,114 @@ public final class DynamicEngineUnitTests {
         int brightLaser = new JointLaserGammaEngine().step(brightDay, 1000L, true, 1000, cfg).targetLaser;
         check("FALL-weighted specular cap dims deeper on tiny specular vs broad highlight and keeps bright at 1000",
                 tinyLaser < broadLaser - 40 && brightLaser == 1000);
+    }
+
+    private static void testAntiClipToggleAndElbowLogic() {
+        // 1. Top-1% CDF geometric elbow detector on 256-bin PQ histogram
+        int[] tinyHist = new int[256];
+        tinyHist[20] = 94800;  // dark body
+        tinyHist[162] = 5000;  // ~350-400 nit mid-highlight body (5%)
+        tinyHist[226] = 200;   // tiny 0.2% ~4,000 nit specular spike
+        double tinyElbow = VssLumaCapture.computeHdrElbowPeakNits(tinyHist, 100000);
+        check("TN CDF elbow trims tiny 0.2% 4000-nit specular spike (< 1500 nits)",
+                tinyElbow > 100.0 && tinyElbow < 1500.0);
+
+        int[] broadHist = new int[256];
+        broadHist[20] = 97000;
+        broadHist[218] = 3000; // broad 3% ~3,000 nit highlight (clouds/sky)
+        double broadElbow = VssLumaCapture.computeHdrElbowPeakNits(broadHist, 100000);
+        check("TN CDF elbow preserves broad 3% 3000-nit highlight (> 2500 nits)",
+                broadElbow > 2500.0 && broadElbow <= 4000.0);
+
+        int[] extremeHist = new int[256];
+        extremeHist[20] = 95000;
+        extremeHist[255] = 5000; // broad 10,000 nit outlier -> capped at 4,000 nits
+        double extremeElbow = VssLumaCapture.computeHdrElbowPeakNits(extremeHist, 100000);
+        check("TN CDF elbow caps 10,000-nit outlier at <= 4,000 nits",
+                extremeElbow > 3900.0 && extremeElbow <= 4000.0);
+
+        // 2. Native DTM mode high-FALL, broad 2500-nit scene: Anti-Clip softens highlight roll-off
+        ConfigStore.Settings ndtmOff = defaultCfg();
+        ndtmOff.hdr10UseNativeDtm = true;
+        ndtmOff.hdrAntiClipEnabled = false;
+        ndtmOff.measuredPeakNits = 170;
+        ConfigStore.Settings ndtmOn = ndtmOff.copy();
+        ndtmOn.hdrAntiClipEnabled = true;
+
+        FrameMetrics broadHighHdr = makeMetrics(35.0, 72.0, 82.0, 88.0, 0.05, false);
+        broadHighHdr.elbowPeakNits = 2500.0;
+        broadHighHdr.broadHighFrac = 0.25;
+        JointLaserGammaEngine.StepResult rNdtmOff = new JointLaserGammaEngine().step(broadHighHdr, 1000L, true, 1000, ndtmOff);
+        JointLaserGammaEngine.StepResult rNdtmOn = new JointLaserGammaEngine().step(broadHighHdr, 1000L, true, 1000, ndtmOn);
+        boolean monoOn = (rNdtmOn.lutResult.lut[0] == 0 && rNdtmOn.lutResult.lut[255] == 4095);
+        for (int i = 1; i < 256; i++) {
+            if (rNdtmOn.lutResult.lut[i] < rNdtmOn.lutResult.lut[i - 1]) { monoOn = false; break; }
+        }
+        check("TN Anti-Clip softens Native DTM high-nit highlights monotonically",
+                monoOn && rNdtmOn.lutResult.lut[220] < rNdtmOff.lutResult.lut[220]);
+
+        // 3. Engine DTM mode: broad 2000-nit scene softens highlights vs OFF; dim <=150-nit stays neutral
+        ConfigStore.Settings engOff = defaultCfg();
+        engOff.hdr10UseNativeDtm = false;
+        engOff.hdrAntiClipEnabled = false;
+        engOff.measuredPeakNits = 170;
+        ConfigStore.Settings engOn = engOff.copy();
+        engOn.hdrAntiClipEnabled = true;
+
+        FrameMetrics engBroad = makeMetrics(28.0, 68.0, 78.0, 84.0, 0.10, false);
+        engBroad.elbowPeakNits = 2000.0;
+        engBroad.broadHighFrac = 0.20;
+        JointLaserGammaEngine.StepResult rEngOff = new JointLaserGammaEngine().step(engBroad, 1000L, true, 1000, engOff);
+        JointLaserGammaEngine.StepResult rEngOn = new JointLaserGammaEngine().step(engBroad, 1000L, true, 1000, engOn);
+        check("TN Anti-Clip rolls off broad 2000-nit Engine DTM scene vs OFF",
+                rEngOn.lutResult.lut[220] < rEngOff.lutResult.lut[220]
+                        && rEngOn.lutResult.lut[0] == 0 && rEngOn.lutResult.lut[255] == 4095);
+
+        FrameMetrics dimHdr = makeMetrics(1.0, 20.0, 35.0, 50.0, 0.70, false);
+        dimHdr.elbowPeakNits = 120.0;
+        dimHdr.broadHighFrac = 0.0;
+        JointLaserGammaEngine.StepResult rDimOff = new JointLaserGammaEngine().step(dimHdr, 1000L, true, 1000, engOff);
+        JointLaserGammaEngine.StepResult rDimOn = new JointLaserGammaEngine().step(dimHdr, 1000L, true, 1000, engOn);
+        check("TN Anti-Clip leaves dim <=150-nit HDR scene uncompressed (identical to OFF)",
+                rDimOn.lutResult.lut[200] == rDimOff.lutResult.lut[200]
+                        && Math.abs(rDimOn.lutResult.effectiveKnee - rDimOff.lutResult.effectiveKnee) < 1e-6);
+
+        // 4. ConfigStore default, SettingsCodec backup round-trip, and WebControlServer toggle + HTML
+        ConfigStore.Settings def = new ConfigStore.Settings();
+        check("TN hdrAntiClipEnabled defaults to false", !def.hdrAntiClipEnabled);
+        ConfigStore.Settings withAc = def.copy();
+        withAc.hdrAntiClipEnabled = true;
+        SettingsCodec.Backup bk = SettingsCodec.importBackup(
+                SettingsCodec.exportBackup(withAc, PresetBook.starter(withAc)), def);
+        check("TN SettingsCodec backup round-trips hdrAntiClipEnabled", bk.settings.hdrAntiClipEnabled);
+
+        try {
+            final AtomicReference<ConfigStore.Settings> ref = new AtomicReference<>(def.copy());
+            WebControlServer srv = new WebControlServer(0, new WebControlServer.Backend() {
+                @Override public ConfigStore.Settings getSettings() { return ref.get(); }
+                @Override public void updateSettings(ConfigStore.Settings next) { ref.set(next.copy()); }
+                @Override public DynamicEngineService.TelemetrySnapshot getTelemetry() { return new DynamicEngineService.TelemetrySnapshot(); }
+                @Override public boolean isBypassActive() { return false; }
+                @Override public void setBypassActive(boolean bypass) {}
+                @Override public PresetBook getPresets() { return PresetBook.starter(ref.get()); }
+                @Override public void updatePresets(PresetBook book) {}
+            });
+            srv.start();
+            try {
+                String baseUrl = "http://127.0.0.1:" + srv.getPort();
+                String html = httpCall(baseUrl, "GET", "/", null, null).body;
+                HttpResp post = httpCall(baseUrl, "POST", "/api/config", "{\"hdrAntiClipEnabled\":true}", null);
+                check("TN Web UI serves Anti-Clip toggle and /api/config updates hdrAntiClipEnabled",
+                        html.contains("id=\"btnAntiClip\"") && html.contains("Anti-Clip")
+                                && post.code == 200 && ref.get().hdrAntiClipEnabled
+                                && post.body.contains("\"hdrAntiClipEnabled\":true"));
+            } finally {
+                srv.stop();
+            }
+        } catch (Exception e) {
+            failed++;
+            System.out.println("FAIL: testAntiClipToggleAndElbowLogic exception: " + e);
+            e.printStackTrace(System.out);
+        }
     }
 }
