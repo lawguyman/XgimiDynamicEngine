@@ -54,10 +54,12 @@ public final class JointLaserGammaEngine {
         final double cutHyst;
         final long reversalHoldMs;
         final double cutMinStepRel;
+        final long darkenHoldMs;
 
         SpeedProfile(double steadyTauUp, double steadyTauDown, double cutTauUp, double cutTauDown,
                      double steadyCapUp, double steadyCapDown, double cutCapUp, double cutCapDown,
-                     double baseHyst, double cutHyst, long reversalHoldMs, double cutMinStepRel) {
+                     double baseHyst, double cutHyst, long reversalHoldMs, double cutMinStepRel,
+                     long darkenHoldMs) {
             this.steadyTauUp = steadyTauUp;
             this.steadyTauDown = steadyTauDown;
             this.cutTauUp = cutTauUp;
@@ -70,21 +72,22 @@ public final class JointLaserGammaEngine {
             this.cutHyst = cutHyst;
             this.reversalHoldMs = reversalHoldMs;
             this.cutMinStepRel = cutMinStepRel;
+            this.darkenHoldMs = darkenHoldMs;
         }
     }
 
     private static final SpeedProfile PROFILE_LOW = new SpeedProfile(
             700.0, 2100.0, 520.0, 780.0,
             0.20, 0.10, 0.95, 0.65,
-            0.042, 0.018, 600L, 0.14);
+            0.042, 0.018, 600L, 0.14, 2200L);
     private static final SpeedProfile PROFILE_MEDIUM = new SpeedProfile(
             500.0, 1550.0, 360.0, 540.0,
             0.30, 0.15, 1.65, 1.15,
-            0.035, 0.014, 450L, 0.10);
+            0.035, 0.014, 450L, 0.10, 1800L);
     private static final SpeedProfile PROFILE_HIGH = new SpeedProfile(
             320.0, 1000.0, 220.0, 340.0,
             0.48, 0.24, 2.80, 1.90,
-            0.024, 0.010, 260L, 0.07);
+            0.024, 0.010, 260L, 0.07, 1000L);
 
     private static SpeedProfile profileFor(int speed) {
         switch (speed) {
@@ -134,11 +137,23 @@ public final class JointLaserGammaEngine {
     private int lastMoveDir = 0;
     private long lastMoveMs = 0L;
 
+    // Mid-scene stability state: darkening hold delay, APL-similar cut suppression,
+    // fade-in upward-only ratchet, and flicker-risk brightening throttle
+    private long darkenHoldStartMs = -1L;
+    private boolean darkenHoldReleased = false;
+    private double lastSceneAplPct = -1.0;
+    private boolean fadeInActive = false;
+    private long fadeInLastClimbMs = 0L;
+    private double fadeInPeakApl = 0.0;
+    private double prevDemandY = -1.0;
+    private double flickerRisk = 0.0;
+
     // Last ramp, so advance() can continue it between captured frames
     private boolean rampActive = false;
     private double rampTarget;
     private double rampFloor;
     private double rampAntiPump;
+    private double rampFlickerRisk;
     private double rampRawL;
     private double rampDemandY;
     private double rampScatterNits;
@@ -173,6 +188,15 @@ public final class JointLaserGammaEngine {
         rawLCount = 0;
         lastMoveDir = 0;
         lastMoveMs = 0L;
+        darkenHoldStartMs = -1L;
+        darkenHoldReleased = false;
+        lastSceneAplPct = -1.0;
+        fadeInActive = false;
+        fadeInLastClimbMs = 0L;
+        fadeInPeakApl = 0.0;
+        prevDemandY = -1.0;
+        flickerRisk = 0.0;
+        rampFlickerRisk = 0.0;
     }
 
     /** Releases static UI hold and bypasses deadband/median lag for the next step after a user setting change. */
@@ -181,6 +205,15 @@ public final class JointLaserGammaEngine {
         staticHoldStartMs = -1L;
         lastMoveDir = 0;
         lastMoveMs = 0L;
+        darkenHoldStartMs = -1L;
+        darkenHoldReleased = false;
+        lastSceneAplPct = -1.0;
+        fadeInActive = false;
+        fadeInLastClimbMs = 0L;
+        fadeInPeakApl = 0.0;
+        prevDemandY = -1.0;
+        flickerRisk = 0.0;
+        rampFlickerRisk = 0.0;
         rawLCount = 0;
         rawLPos = 0;
         logVel = 0.0;
@@ -264,8 +297,19 @@ public final class JointLaserGammaEngine {
                 ? pctToLinear(m.p995PeakRgbPct, isHdr, cfg.measuredPeakNits) : yP995;
         double p95ChromaW = isHdr ? 0.55 : 0.18;
         double p995ChromaW = isHdr ? 0.45 : 0.20;
-        double yP95Eff = yP95 + p95ChromaW * Math.max(0.0, yP95Peak - yP95);
-        double yP995Eff = yP995 + p995ChromaW * Math.max(0.0, yP995Peak - yP995);
+        // FALL-weighted avgHighlights specular cap prevents tiny bright glints from dragging
+        // the whole dark scene's laser up while preserving chroma headroom excess.
+        double yP95Capped = yP95;
+        double yP995Capped = yP995;
+        if (m.avgHighlightLinearPct > 0.0) {
+            double yAvgHigh = clamp01(m.avgHighlightLinearPct / 100.0);
+            double specCap95 = clamp01(Math.max(yP90, 0.85 * yAvgHigh + 3.0 * yApl + 0.05));
+            double specCap995 = clamp01(Math.max(yP95, 1.45 * yAvgHigh + 2.5 * yApl + 0.06));
+            yP95Capped = Math.min(yP95, specCap95);
+            yP995Capped = Math.min(yP995, specCap995);
+        }
+        double yP95Eff = clamp01(yP95Capped + p95ChromaW * Math.max(0.0, yP95Peak - yP95));
+        double yP995Eff = clamp01(yP995Capped + p995ChromaW * Math.max(0.0, yP995Peak - yP995));
 
         double yMass = isHdr
                 ? (0.55 * yApl + 0.45 * yP90)
@@ -351,6 +395,14 @@ public final class JointLaserGammaEngine {
             lastMoveMs = 0L;
             staticHoldStartMs = (nonBlackFrame && !m.shotCutDetected && m.sceneDiffPct <= STATIC_DIFF_THRESH) ? nowMs : -1L;
             pushDemand(yDemand);
+            lastSceneAplPct = m.linearAplPct;
+            prevDemandY = yDemand;
+            flickerRisk = 0.0;
+            fadeInActive = (m.linearAplPct < 0.04 && m.maxRgb <= 28);
+            if (fadeInActive) {
+                fadeInPeakApl = m.linearAplPct;
+                fadeInLastClimbMs = nowMs;
+            }
             staticHoldLatched = false;
             subtitleCapBlend = subtitleOnlyBlack ? 1.0 : 0.0;
             return buildResult(lRaw, smoothedL, yDemand, bScatterNits, false, 0.0,
@@ -362,6 +414,32 @@ public final class JointLaserGammaEngine {
                 : 40.0;
         lastTickMs = Math.max(lastTickMs, nowMs);
         advanceSubtitleCap(subtitleOnlyBlack, dtMs);
+
+        // Flicker-risk metric for mid-scene brightening throttling (skip explicit shot-cut frames
+        // so a real cut isn't penalized as mid-scene flicker)
+        if (!m.shotCutDetected) {
+            double demandJump = (prevDemandY >= 0.0)
+                    ? Math.max(0.0, yDemand - prevDemandY) / Math.max(0.02, prevDemandY) : 0.0;
+            flickerRisk = Math.max(flickerRisk * Math.exp(-dtMs / 450.0), clamp01((demandJump - 0.15) / 1.5));
+        } else {
+            flickerRisk *= Math.exp(-dtMs / 450.0);
+        }
+        prevDemandY = yDemand;
+
+        // Fade-in upward-only ratchet when emerging from near-black
+        if (m.linearAplPct < 0.04 && m.maxRgb <= 28) {
+            fadeInActive = true;
+            fadeInPeakApl = m.linearAplPct;
+            fadeInLastClimbMs = nowMs;
+        } else if (fadeInActive) {
+            if (m.linearAplPct > fadeInPeakApl + 0.02) {
+                fadeInPeakApl = m.linearAplPct;
+                fadeInLastClimbMs = nowMs;
+            }
+            if (m.linearAplPct >= 1.2 || (m.linearAplPct >= 0.15 && (nowMs - fadeInLastClimbMs) >= 450L)) {
+                fadeInActive = false;
+            }
+        }
 
         // 3. Static UI Hold (menus/pause freeze dimming so OSD stays stable while live LUT sliders still work;
         // pure-black / near-black frames never trigger hold so FFTB fade-outs and blackouts are uninterrupted)
@@ -398,16 +476,24 @@ public final class JointLaserGammaEngine {
         } else {
             if (pendingCut) {
                 boolean cooldownOk = (nowMs - lastConfirmedCutMs) >= CUT_COOLDOWN_MS || Math.abs(relDiffRaw) >= 0.35;
-                if (!m.shotCutDetected && dirRaw == pendingCutDir && dirRaw != 0 && cooldownOk) {
-                    // Confirmed stable frame -> smooth eased cut window + reset variance/reversal state
+                double aplDiff = Math.abs(m.linearAplPct - lastSceneAplPct);
+                double aplRel = aplDiff / Math.max(0.5, lastSceneAplPct);
+                boolean aplSimilar = lastSceneAplPct >= 0.0 && aplDiff <= 0.35 && aplRel <= 0.12 && Math.abs(relDiffRaw) < 0.16;
+                if (!m.shotCutDetected && dirRaw == pendingCutDir && dirRaw != 0 && cooldownOk && !aplSimilar) {
+                    // Confirmed stable frame -> smooth eased cut window + reset variance/reversal/darken-hold state
                     cutStartMs = nowMs - Math.min(80L, Math.round(dtMs));
                     cutModeUntilMs = nowMs + CUT_ACTIVE_WINDOW_MS;
                     lastConfirmedCutMs = nowMs;
+                    lastSceneAplPct = m.linearAplPct;
                     dissolveModeUntilMs = 0L;
                     demandRingCount = 0;
                     demandRingPos = 0;
                     lastMoveDir = 0;
                     lastMoveMs = 0L;
+                    darkenHoldStartMs = -1L;
+                    darkenHoldReleased = false;
+                    fadeInActive = false;
+                    flickerRisk = 0.0;
                     seedRawLRing(lRaw);
                 }
                 pendingCut = false;
@@ -422,10 +508,13 @@ public final class JointLaserGammaEngine {
         if ((m.dissolveActive || m.dissolveEnded) && nowMs >= cutModeUntilMs) {
             dissolveModeUntilMs = Math.max(dissolveModeUntilMs, nowMs + DISSOLVE_WINDOW_MS);
             if (m.dissolveEnded) {
+                lastSceneAplPct = m.linearAplPct;
                 demandRingCount = 0;
                 demandRingPos = 0;
                 lastMoveDir = 0;
                 lastMoveMs = 0L;
+                darkenHoldStartMs = -1L;
+                darkenHoldReleased = false;
             }
         }
 
@@ -461,10 +550,35 @@ public final class JointLaserGammaEngine {
             }
         }
 
+        // Mid-scene stability gates: fade-in upward-only ratchet + darkening hold delay
+        if (cfgBypass || effectiveBlend > 0.0) {
+            darkenHoldStartMs = -1L;
+            darkenHoldReleased = false;
+        } else {
+            if (fadeInActive && lEffectiveTarget < smoothedL) {
+                lEffectiveTarget = smoothedL;
+            }
+            if (!pendingCut && lEffectiveTarget < smoothedL - 1e-4) {
+                if (darkenHoldStartMs < 0L) {
+                    darkenHoldStartMs = nowMs;
+                    darkenHoldReleased = false;
+                }
+                if (!darkenHoldReleased && (nowMs - darkenHoldStartMs) < spDown.darkenHoldMs) {
+                    lEffectiveTarget = smoothedL;
+                } else {
+                    darkenHoldReleased = true;
+                }
+            } else if (lEffectiveTarget >= smoothedL - 1e-4) {
+                darkenHoldStartMs = -1L;
+                darkenHoldReleased = false;
+            }
+        }
+
         // 5. Perceptual log-domain temporal slew (ALWAYS bounded, smoothly tapered out of cut window)
         rampTarget = lEffectiveTarget;
         rampFloor = effectiveFloor;
         rampAntiPump = antiPump;
+        rampFlickerRisk = flickerRisk;
         rampRawL = lRaw;
         rampDemandY = yDemand;
         rampScatterNits = bScatterNits;
@@ -493,6 +607,8 @@ public final class JointLaserGammaEngine {
         if (laserSettled && capSettled) return null;
         double dtMs = Math.min(250.0, (double) (nowMs - lastTickMs));
         lastTickMs = nowMs;
+        flickerRisk *= Math.exp(-dtMs / 450.0);
+        rampFlickerRisk = flickerRisk;
         advanceSubtitleCap(rampSubtitleOnly, dtMs);
         slew(nowMs, dtMs);
         return rampResult(nowMs);
@@ -541,12 +657,17 @@ public final class JointLaserGammaEngine {
                 + sp.cutTauUp * blend;
         double tauDown = (steadyTauDown + 1600.0 * rampAntiPump * (1.0 - blend)) * (1.0 - blend)
                 + sp.cutTauDown * blend;
+        double maxLogUp = sp.steadyCapUp + blend * (sp.cutCapUp - sp.steadyCapUp);
+        double maxLogDown = sp.steadyCapDown + blend * (sp.cutCapDown - sp.steadyCapDown);
+        if (goingUp && blend <= 0.0 && rampFlickerRisk > 0.25) {
+            double fr = clamp01((rampFlickerRisk - 0.25) / 0.75);
+            tauUp *= (1.0 + 1.2 * fr);
+            maxLogUp *= (1.0 - 0.55 * fr);
+        }
         double tau = goingUp ? tauUp : tauDown;
         double alpha = 1.0 - Math.exp(-dtMs / tau);
         double logCur = Math.log(Math.max(0.003, smoothedL));
         double logTgt = Math.log(Math.max(0.003, rampTarget));
-        double maxLogUp = sp.steadyCapUp + blend * (sp.cutCapUp - sp.steadyCapUp);
-        double maxLogDown = sp.steadyCapDown + blend * (sp.cutCapDown - sp.steadyCapDown);
         double dtSec = dtMs / 1000.0;
         double desiredDelta = alpha * (logTgt - logCur);
         double desiredVel = clamp(desiredDelta / dtSec, -maxLogDown, maxLogUp);

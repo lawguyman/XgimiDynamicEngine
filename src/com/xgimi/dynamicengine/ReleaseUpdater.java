@@ -97,7 +97,7 @@ final class ReleaseUpdater {
     ReleaseUpdater(Context context, String currentVersion) {
         this.appContext = context.getApplicationContext();
         this.currentVersion = (currentVersion != null && !currentVersion.trim().isEmpty())
-                ? currentVersion.trim() : "1.8.0";
+                ? currentVersion.trim() : "1.9.0";
         sActiveInstance = this;
     }
 

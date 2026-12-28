@@ -19,6 +19,7 @@ public final class FrameMetrics {
     // Core scene statistics (0..100%)
     public double meanLumaPct;
     public double linearAplPct;         // Gamma 2.2 linearized optical APL (0..100%)
+    public double avgHighlightLinearPct; // Mean linear brightness of top 10% active pixels (0..100%)
     public double meanCieLStar;         // Perceptual CIE 1976 L* lightness (0..100)
     public double p10LumaPct;
     public double medianLumaPct;
@@ -56,9 +57,11 @@ public final class FrameMetrics {
     public int pixelsAboveThreshold;
     public boolean fastVetoTriggered;
 
-    // Detected letterbox bars (rows in 72-row grid)
+    // Detected letterbox bars (rows in 72-row grid) and pillarbox bars (cols in 128-col grid)
     public int letterboxTopRows;
     public int letterboxBottomRows;
+    public int pillarboxLeftCols;
+    public int pillarboxRightCols;
 
     // Timing telemetry
     public long timestampMs;
@@ -70,6 +73,7 @@ public final class FrameMetrics {
         pixelExact = false;
         meanLumaPct = 0.0;
         linearAplPct = 0.0;
+        avgHighlightLinearPct = 0.0;
         meanCieLStar = 0.0;
         p10LumaPct = 0.0;
         medianLumaPct = 0.0;
@@ -104,6 +108,8 @@ public final class FrameMetrics {
         fastVetoTriggered = false;
         letterboxTopRows = 0;
         letterboxBottomRows = 0;
+        pillarboxLeftCols = 0;
+        pillarboxRightCols = 0;
         captureMs = 0f;
         analyzeMs = 0f;
     }
@@ -116,6 +122,7 @@ public final class FrameMetrics {
         c.backendName = backendName;
         c.meanLumaPct = meanLumaPct;
         c.linearAplPct = linearAplPct;
+        c.avgHighlightLinearPct = avgHighlightLinearPct;
         c.meanCieLStar = meanCieLStar;
         c.p10LumaPct = p10LumaPct;
         c.medianLumaPct = medianLumaPct;
@@ -150,6 +157,8 @@ public final class FrameMetrics {
         c.fastVetoTriggered = fastVetoTriggered;
         c.letterboxTopRows = letterboxTopRows;
         c.letterboxBottomRows = letterboxBottomRows;
+        c.pillarboxLeftCols = pillarboxLeftCols;
+        c.pillarboxRightCols = pillarboxRightCols;
         c.timestampMs = timestampMs;
         c.captureMs = captureMs;
         c.analyzeMs = analyzeMs;

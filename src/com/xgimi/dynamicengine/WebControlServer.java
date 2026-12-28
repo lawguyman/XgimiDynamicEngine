@@ -45,9 +45,9 @@ public final class WebControlServer {
         default ProfilePresets getProfilePresets() { return ProfilePresets.defaults(getSettings()); }
         default void updateProfilePresets(ProfilePresets presets) {}
         default boolean setDolbyVisionPicMode(int mode) { return false; }
-        default String checkUpdatesJson(boolean forceRefresh) { return ReleaseUpdater.emptyStatusJson("1.8.0"); }
+        default String checkUpdatesJson(boolean forceRefresh) { return ReleaseUpdater.emptyStatusJson("1.9.0"); }
         default String startUpdateActionJson(String action, String tag) { return "{\"error\":\"Updates unavailable\"}"; }
-        default String getUpdateStateJson() { return ReleaseUpdater.emptyStatusJson("1.8.0"); }
+        default String getUpdateStateJson() { return ReleaseUpdater.emptyStatusJson("1.9.0"); }
     }
 
     private static final String COOKIE_NAME = "XGIMI_SID";
@@ -260,7 +260,7 @@ public final class WebControlServer {
             }
             if ("GET".equals(method) && "/api/discover".equals(path)) {
                 sendJson(out, 200,
-                        "{\"app\":\"XgimiDynamicEngine\",\"device\":\"XGIMI Titan Noir\",\"version\":\"1.8.0\",\"port\":"
+                        "{\"app\":\"XgimiDynamicEngine\",\"device\":\"XGIMI Titan Noir\",\"version\":\"1.9.0\",\"port\":"
                                 + getPort() + ",\"pinRequired\":" + isPinRequired() + "}",
                         null);
                 return;
@@ -268,7 +268,7 @@ public final class WebControlServer {
             if ("GET".equals(method) && "/api/auth".equals(path)) {
                 boolean pinOn = isPinRequired();
                 boolean authed = !pinOn || isSessionValid(sid);
-                sendJson(out, 200, "{\"authenticated\":" + authed + ",\"pinEnabled\":" + pinOn + ",\"version\":\"1.8.0\"}", null);
+                sendJson(out, 200, "{\"authenticated\":" + authed + ",\"pinEnabled\":" + pinOn + ",\"version\":\"1.9.0\"}", null);
                 return;
             }
             if ("POST".equals(method) && "/api/login".equals(path)) {
@@ -908,7 +908,7 @@ public final class WebControlServer {
         if (s == null) s = new ConfigStore.Settings();
         if (t == null) t = new DynamicEngineService.TelemetrySnapshot();
         StringBuilder sb = new StringBuilder(5600);
-        sb.append("{\"version\":\"1.8.0\",\"bypass\":").append(bypassActive).append(",\"settings\":{");
+        sb.append("{\"version\":\"1.9.0\",\"bypass\":").append(bypassActive).append(",\"settings\":{");
         sb.append("\"enabled\":").append(s.enabled);
         sb.append(",\"bypass\":").append(bypassActive);
         sb.append(",\"webUiPinEnabled\":").append(s.isWebPinActive());
@@ -1265,7 +1265,7 @@ public final class WebControlServer {
             "<body>\n" +
             "<div class=\"wrap\">\n" +
             "  <div class=\"hdr\">\n" +
-            "    <div><div class=\"title\">XGIMI Titan Noir Dynamic Engine</div><div class=\"sub\">v1.8.0 &bull; Screen-Calibrated HDR10 / SDR Remote</div></div>\n" +
+            "    <div><div class=\"title\">XGIMI Titan Noir Dynamic Engine</div><div class=\"sub\">v1.9.0 &bull; Screen-Calibrated HDR10 / SDR Remote</div></div>\n" +
             "    <button id=\"btnLogout\" class=\"hidden\" style=\"flex:0 0 auto;padding:7px 12px;font-size:12px;\">Lock</button>\n" +
             "  </div>\n" +
             "";
@@ -1752,7 +1752,7 @@ public final class WebControlServer {
             "          </div>\n" +
             "        </div>\n" +
             "        <div id=\"updatesSec\" class=\"adv-sec\">\n" +
-            "          <div class=\"label\">App Updates &amp; Version Manager<span id=\"lblCurVer\" style=\"float:right;color:var(--acc);text-transform:none;letter-spacing:0;\">Installed: v1.8.0</span></div>\n" +
+            "          <div class=\"label\">App Updates &amp; Version Manager<span id=\"lblCurVer\" style=\"float:right;color:var(--acc);text-transform:none;letter-spacing:0;\">Installed: v1.9.0</span></div>\n" +
             "          <div class=\"row\" style=\"margin-bottom:6px;\">\n" +
             "            <button id=\"btnCheckUpdates\" onclick=\"checkGitHubUpdates()\">Check GitHub for Updates</button>\n" +
             "          </div>\n" +
@@ -1855,7 +1855,7 @@ public final class WebControlServer {
             "}\n" +
             "function renderUpdateState(d){\n" +
             "  if(!d)return;updState=d;\n" +
-            "  const cv=$('lblCurVer');if(cv)cv.textContent='Installed: v'+(d.currentVersion||'1.8.0');\n" +
+            "  const cv=$('lblCurVer');if(cv)cv.textContent='Installed: v'+(d.currentVersion||'1.9.0');\n" +
             "  const stEl=$('lblUpdateStatus');\n" +
             "  const list=d.releases||[];\n" +
             "  if(stEl){\n" +

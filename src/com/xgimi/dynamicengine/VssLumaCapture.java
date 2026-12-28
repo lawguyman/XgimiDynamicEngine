@@ -136,6 +136,10 @@ public final class VssLumaCapture implements AutoCloseable {
 
     private byte[] frameBuf;
     private final int[] rowMaxLuma = new int[GRID_ROWS];
+    private final int[] rowLitCount = new int[GRID_ROWS];
+    private final int[] rowOuterMaxLuma = new int[GRID_ROWS];
+    private final int[] colMaxLuma = new int[GRID_COLS];
+    private final int[] colLitCount = new int[GRID_COLS];
     private final int[] curGrid = new int[GRID_SIZE];
     private final int[] prevGrid = new int[GRID_SIZE];
     private final int[] curGridRgb = new int[GRID_SIZE];
@@ -150,6 +154,12 @@ public final class VssLumaCapture implements AutoCloseable {
     private final float[] curLuma16 = new float[16];
     private final float[] prevLuma16 = new float[16];
     private final float[] anchorLuma16 = new float[16];
+    private final float[] curLuma64 = new float[64];
+    private final float[] prevLuma64 = new float[64];
+    private final float[] warpedLuma64 = new float[64];
+    private double prevMeanLuma = -1.0;
+    private double prevSpatialDist = 0.0;
+    private double prevColorHistDist = 0.0;
     private final int[] blkSumY = new int[BLK_COUNT];
     private final int[] blkSumR = new int[BLK_COUNT];
     private final int[] blkSumG = new int[BLK_COUNT];
@@ -180,6 +190,11 @@ public final class VssLumaCapture implements AutoCloseable {
     private int stableLetterboxRows;
     private int letterboxCandidateRows;
     private int letterboxCandidateCount;
+    private int stablePillarboxCols;
+    private int pillarboxCandidateCols;
+    private int pillarboxCandidateCount;
+    private int prevLetterboxRows;
+    private int prevPillarboxCols;
 
     private String lastError = "";
 
@@ -288,6 +303,17 @@ public final class VssLumaCapture implements AutoCloseable {
             opened = true;
             hasPrevGrid = false;
             hasAnchor = false;
+            prevMeanLuma = -1.0;
+            prevSpatialDist = 0.0;
+            prevColorHistDist = 0.0;
+            stableLetterboxRows = 0;
+            letterboxCandidateRows = 0;
+            letterboxCandidateCount = 0;
+            stablePillarboxCols = 0;
+            pillarboxCandidateCols = 0;
+            pillarboxCandidateCount = 0;
+            prevLetterboxRows = 0;
+            prevPillarboxCols = 0;
             cutScoreCount = 0;
             cutScorePos = 0;
             Log.i(TAG, "Opened " + getBackendLabel() + " via " + sLoadedJarPath);
@@ -486,11 +512,15 @@ public final class VssLumaCapture implements AutoCloseable {
         int topSkipPx = Math.max(0, Math.min(120, excludeTopPx));
         int topSkipGridRows = (topSkipPx + 14) / 15;
         int gridMaxRgb = 0;
+        Arrays.fill(colMaxLuma, 0);
+        Arrays.fill(colLitCount, 0);
 
         for (int row = 0; row < GRID_ROWS; row++) {
             int y = row * 15 + 7;
             int rowBase = y * FRAME_W;
             int rMax = 0;
+            int rLit = 0;
+            int rOuterMax = 0;
             int gridRowBase = row * GRID_COLS;
             boolean inExcludedHud = row < topSkipGridRows;
             for (int col = 0; col < GRID_COLS; col++) {
@@ -513,22 +543,34 @@ public final class VssLumaCapture implements AutoCloseable {
                 curGridRgb[gIdx] = (r << 16) | (g << 8) | b;
                 if (!inExcludedHud) {
                     if (luma > rMax) rMax = luma;
+                    if (luma > 20) rLit++;
+                    if ((col < 26 || col >= GRID_COLS - 26) && luma > rOuterMax) rOuterMax = luma;
+                    if (luma > colMaxLuma[col]) colMaxLuma[col] = luma;
+                    if (luma > 20) colLitCount[col]++;
                     int pxMax = r > g ? (r > b ? r : b) : (g > b ? g : b);
                     if (pxMax > gridMaxRgb) gridMaxRgb = pxMax;
                 }
             }
             rowMaxLuma[row] = rMax;
+            rowLitCount[row] = rLit;
+            rowOuterMaxLuma[row] = rOuterMax;
         }
 
         int topCrop = topSkipGridRows;
         int bottomCrop = 0;
+        int leftCrop = 0;
+        int rightCrop = 0;
         if (letterboxDetect) {
             int maxBarRows = 13;
             int detected = 0;
             // Start from i = 0 so symmetric bottom rows are always verified even when top HUD skips rows.
             for (int i = 0; i < maxBarRows; i++) {
-                boolean topBlack = (i < topSkipGridRows) || (rowMaxLuma[i] <= 18);
-                boolean botBlack = rowMaxLuma[GRID_ROWS - 1 - i] <= 18;
+                boolean topBlack = (i < topSkipGridRows)
+                        || rowMaxLuma[i] <= 18
+                        || (rowOuterMaxLuma[i] <= 18 && rowLitCount[i] <= 28);
+                int bi = GRID_ROWS - 1 - i;
+                boolean botBlack = rowMaxLuma[bi] <= 18
+                        || (rowOuterMaxLuma[bi] <= 18 && rowLitCount[bi] <= 28);
                 if (topBlack && botBlack) {
                     detected = i + 1;
                 } else {
@@ -551,10 +593,41 @@ public final class VssLumaCapture implements AutoCloseable {
             }
             topCrop = Math.max(topSkipGridRows, stableLetterboxRows);
             bottomCrop = stableLetterboxRows;
+
+            int maxSideCols = 22;
+            int detectedCols = 0;
+            for (int i = 0; i < maxSideCols; i++) {
+                int ri = GRID_COLS - 1 - i;
+                boolean leftBlack = colMaxLuma[i] <= 18 || colLitCount[i] <= 2;
+                boolean rightBlack = colMaxLuma[ri] <= 18 || colLitCount[ri] <= 2;
+                if (leftBlack && rightBlack) {
+                    detectedCols = i + 1;
+                } else {
+                    break;
+                }
+            }
+            boolean releasingCol = detectedCols < stablePillarboxCols;
+            if (releasingCol || gridMaxRgb > 28) {
+                if (detectedCols == pillarboxCandidateCols) {
+                    if (pillarboxCandidateCount < 8) pillarboxCandidateCount++;
+                    int requiredFrames = releasingCol ? 3 : 5;
+                    if (pillarboxCandidateCount >= requiredFrames) {
+                        stablePillarboxCols = detectedCols;
+                    }
+                } else {
+                    pillarboxCandidateCols = detectedCols;
+                    pillarboxCandidateCount = 1;
+                }
+            }
+            leftCrop = stablePillarboxCols;
+            rightCrop = stablePillarboxCols;
         } else {
             stableLetterboxRows = 0;
+            stablePillarboxCols = 0;
         }
 
+        int colStart = leftCrop;
+        int colEnd = Math.max(colStart + 16, GRID_COLS - rightCrop);
         int subRows = (GRID_ROWS * subtitleMaskPct) / 100;
         int eblStartRow = topCrop;
         int eblEndRow = Math.max(eblStartRow + 4, GRID_ROWS - Math.max(bottomCrop, subRows));
@@ -562,11 +635,11 @@ public final class VssLumaCapture implements AutoCloseable {
         // sparse subtitle text), unmask the bottom band so bright ground/horizons are not clipped.
         if (bottomCrop == 0 && subRows > 0 && eblEndRow < GRID_ROWS) {
             int bandRows = GRID_ROWS - eblEndRow;
-            int bandTotal = bandRows * GRID_COLS;
+            int bandTotal = bandRows * (colEnd - colStart);
             int bandLit = 0;
             for (int row = eblEndRow; row < GRID_ROWS; row++) {
                 int base = row * GRID_COLS;
-                for (int col = 0; col < GRID_COLS; col++) {
+                for (int col = colStart; col < colEnd; col++) {
                     if (curGrid[base + col] > 48) bandLit++;
                 }
             }
@@ -581,6 +654,7 @@ public final class VssLumaCapture implements AutoCloseable {
         Arrays.fill(wfColMaxRgb, 0);
         Arrays.fill(curRgbHist, 0f);
         Arrays.fill(curLuma16, 0f);
+        Arrays.fill(curLuma64, 0f);
         Arrays.fill(blkSumY, 0);
         Arrays.fill(blkSumR, 0);
         Arrays.fill(blkSumG, 0);
@@ -596,7 +670,7 @@ public final class VssLumaCapture implements AutoCloseable {
         for (int row = eblStartRow; row < eblEndRow; row++) {
             int base = row * GRID_COLS;
             int bRow = (row >> 3) * BLK_COLS;
-            for (int col = 0; col < GRID_COLS; col++) {
+            for (int col = colStart; col < colEnd; col++) {
                 int idx = base + col;
                 int y = curGrid[idx];
                 int rgb = curGridRgb[idx];
@@ -612,6 +686,7 @@ public final class VssLumaCapture implements AutoCloseable {
                 if (pxMax > wfColMaxRgb[wfCol]) wfColMaxRgb[wfCol] = pxMax;
                 curRgbHist[(LUT_RGB_Q4[r] << 4) | (LUT_RGB_Q4[g] << 2) | LUT_RGB_Q4[b]] += 1f;
                 curLuma16[LUT_LUMA_Q16[y]] += 1f;
+                curLuma64[y >> 2] += 1f;
                 int bIdx = bRow + (col >> 3);
                 blkSumY[bIdx] += y;
                 blkSumR[bIdx] += r;
@@ -630,10 +705,16 @@ public final class VssLumaCapture implements AutoCloseable {
         }
 
         boolean hadPrev = hasPrevGrid;
+        boolean cropChanged = hadPrev
+                && (stableLetterboxRows != prevLetterboxRows || stablePillarboxCols != prevPillarboxCols);
+        prevLetterboxRows = stableLetterboxRows;
+        prevPillarboxCols = stablePillarboxCols;
         if (sampleCount > 0) {
             float invN = 1f / sampleCount;
+            double curMeanLuma = (lumaSum * 1.0) / sampleCount;
             for (int i = 0; i < 64; i++) curRgbHist[i] *= invN;
             for (int i = 0; i < 16; i++) curLuma16[i] *= invN;
+            for (int i = 0; i < 64; i++) curLuma64[i] *= invN;
             for (int bIdx = 0; bIdx < BLK_COUNT; bIdx++) {
                 int c = blkCnt[bIdx];
                 if (c >= 16) {
@@ -656,17 +737,29 @@ public final class VssLumaCapture implements AutoCloseable {
             boolean flashReturn = false;
             boolean dissolveEnded = false;
             if (hadPrev) {
-                double colorHistDist = computeHistDistance(curRgbHist, prevRgbHist, curLuma16, prevLuma16);
+                double rgbHistL1 = computeRgbHistDistance(curRgbHist, prevRgbHist);
+                double warpedLumaDist = (prevMeanLuma >= 0.0)
+                        ? computeAplWarpedLumaHistDist(curLuma64, prevLuma64, warpedLuma64, curMeanLuma, prevMeanLuma)
+                        : computeLuma16Distance(curLuma16, prevLuma16);
+                double colorHistDist = Math.min(1.0, Math.max(0.0, 0.60 * rgbHistL1 + 0.40 * warpedLumaDist));
                 double spatialDist = computeShiftTolerantSpatialDist(curBlkY, prevBlkY, curBlkActive);
                 double changedBlkFrac = computeChangedBlockFrac(
                         curBlkR, curBlkG, curBlkB, prevBlkR, prevBlkG, prevBlkB, curBlkActive);
+                double spatialImpulse = Math.max(0.0, spatialDist - prevSpatialDist);
+                double histImpulse = Math.max(0.0, colorHistDist - prevColorHistDist);
                 double combined = Math.min(1.0, Math.max(0.0,
                         0.45 * spatialDist + 0.35 * colorHistDist + 0.20 * changedBlkFrac));
                 double baseMedian = (cutScoreCount >= 3) ? computeCutScoreMedian() : 0.05;
                 double ratio = combined / Math.max(0.035, baseMedian);
-                isHardCut =
-                        (combined >= 0.30 && ratio >= 2.8 && spatialDist >= 0.26 && colorHistDist >= 0.14 && changedBlkFrac >= 0.25)
-                        || (combined >= 0.50 && spatialDist >= 0.38 && colorHistDist >= 0.20);
+                if (cropChanged || spatialDist < 0.14) {
+                    isHardCut = false;
+                } else {
+                    isHardCut =
+                            (combined >= 0.30 && ratio >= 2.8 && spatialDist >= 0.26 && colorHistDist >= 0.14 && changedBlkFrac >= 0.25
+                                    && (spatialImpulse >= 0.10 || histImpulse >= 0.08))
+                            || (combined >= 0.50 && spatialDist >= 0.38 && colorHistDist >= 0.20
+                                    && (spatialImpulse >= 0.14 || colorHistDist >= 0.42));
+                }
 
                 if (preCutFramesLeft > 0) {
                     double retSpatial = computeShiftTolerantSpatialDist(curBlkY, preCutBlkY, curBlkActive);
@@ -686,6 +779,9 @@ public final class VssLumaCapture implements AutoCloseable {
                     preCutFramesLeft = 4;
                 }
 
+                prevSpatialDist = isHardCut ? Math.min(spatialDist, 0.12) : spatialDist;
+                prevColorHistDist = isHardCut ? Math.min(colorHistDist, 0.12) : colorHistDist;
+
                 out.cutColorHistDist = colorHistDist;
                 out.cutSpatialDist = spatialDist;
                 out.cutChangedBlockFrac = changedBlkFrac;
@@ -694,10 +790,12 @@ public final class VssLumaCapture implements AutoCloseable {
                 out.shotCutDetected = isHardCut;
                 out.flashReturnDetected = flashReturn;
 
-                double ringVal = isHardCut ? Math.min(combined, Math.max(baseMedian * 1.5, 0.12)) : combined;
-                cutScoreRing[cutScorePos] = ringVal;
-                cutScorePos = (cutScorePos + 1) % CUT_HIST_WIN;
-                if (cutScoreCount < CUT_HIST_WIN) cutScoreCount++;
+                if (!cropChanged) {
+                    double ringVal = isHardCut ? Math.min(combined, Math.max(baseMedian * 1.5, 0.12)) : combined;
+                    cutScoreRing[cutScorePos] = ringVal;
+                    cutScorePos = (cutScorePos + 1) % CUT_HIST_WIN;
+                    if (cutScoreCount < CUT_HIST_WIN) cutScoreCount++;
+                }
 
                 if (hasAnchor) {
                     double aColor = computeHistDistance(curRgbHist, anchorRgbHist, curLuma16, anchorLuma16);
@@ -709,6 +807,8 @@ public final class VssLumaCapture implements AutoCloseable {
             } else {
                 dissolves.reset();
                 preCutFramesLeft = 0;
+                prevSpatialDist = 0.0;
+                prevColorHistDist = 0.0;
                 out.cutColorHistDist = 0.0;
                 out.cutSpatialDist = 0.0;
                 out.cutChangedBlockFrac = 0.0;
@@ -725,6 +825,8 @@ public final class VssLumaCapture implements AutoCloseable {
 
             System.arraycopy(curRgbHist, 0, prevRgbHist, 0, 64);
             System.arraycopy(curLuma16, 0, prevLuma16, 0, 16);
+            System.arraycopy(curLuma64, 0, prevLuma64, 0, 64);
+            prevMeanLuma = curMeanLuma;
             System.arraycopy(curBlkY, 0, prevBlkY, 0, BLK_COUNT);
             System.arraycopy(curBlkR, 0, prevBlkR, 0, BLK_COUNT);
             System.arraycopy(curBlkG, 0, prevBlkG, 0, BLK_COUNT);
@@ -754,8 +856,11 @@ public final class VssLumaCapture implements AutoCloseable {
             int t95 = Math.max(1, (int) (sampleCount * 0.95));
             int t99 = Math.max(1, (int) (sampleCount * 0.99));
             int t995 = Math.max(1, (int) (sampleCount * 0.995));
+            int top10Start = sampleCount - Math.max(1, (int) (sampleCount * 0.10));
             int accum = 0;
             double linSum = 0.0;
+            double top10LinSum = 0.0;
+            int top10Count = 0;
             double lstarSum = 0.0;
             double peakNits = Math.max(15.0, (double) measuredPeakNits);
             int p10 = -1, p50 = -1, p75 = -1, p90 = -1, p95 = -1, p99 = -1, p995 = -1;
@@ -767,7 +872,13 @@ public final class VssLumaCapture implements AutoCloseable {
                         : LUT_LINEAR_PCT[i];
                 linSum += c * linPct;
                 lstarSum += c * LUT_CIE_LSTAR[i];
+                int prevAccum = accum;
                 accum += c;
+                if (accum > top10Start) {
+                    int inTop = accum - Math.max(prevAccum, top10Start);
+                    top10LinSum += inTop * linPct;
+                    top10Count += inTop;
+                }
                 if (p10 < 0 && accum >= t10) p10 = i;
                 if (p50 < 0 && accum >= t50) p50 = i;
                 if (p75 < 0 && accum >= t75) p75 = i;
@@ -819,6 +930,7 @@ public final class VssLumaCapture implements AutoCloseable {
             System.arraycopy(wfColMaxRgb, 0, out.wfPeakRgb64, 0, FrameMetrics.WF_COLS);
 
             out.linearAplPct = linSum / sampleCount;
+            out.avgHighlightLinearPct = (top10Count > 0) ? (top10LinSum / top10Count) : out.linearAplPct;
             out.meanCieLStar = lstarSum / sampleCount;
             out.p10LumaPct = (p10 * 100.0) / 255.0;
             out.medianLumaPct = (p50 * 100.0) / 255.0;
@@ -837,6 +949,8 @@ public final class VssLumaCapture implements AutoCloseable {
         }
         out.letterboxTopRows = topCrop;
         out.letterboxBottomRows = bottomCrop;
+        out.pillarboxLeftCols = leftCrop;
+        out.pillarboxRightCols = rightCrop;
 
         int hardWake = wakeThreshold + 16;
         if (!runFftbScan) {
@@ -1281,19 +1395,69 @@ public final class VssLumaCapture implements AutoCloseable {
         return dir;
     }
 
-    private static double computeHistDistance(
-            float[] rgbA, float[] rgbB, float[] lumaA, float[] lumaB) {
+    private static double computeRgbHistDistance(float[] rgbA, float[] rgbB) {
         double rgbDiff = 0.0;
         for (int i = 0; i < 64; i++) {
             float d = rgbA[i] - rgbB[i];
             rgbDiff += (d < 0f ? -d : d);
         }
+        return Math.min(1.0, Math.max(0.0, 0.5 * rgbDiff));
+    }
+
+    private static double computeLuma16Distance(float[] lumaA, float[] lumaB) {
         double lumaDiff = 0.0;
         for (int i = 0; i < 16; i++) {
             float d = lumaA[i] - lumaB[i];
             lumaDiff += (d < 0f ? -d : d);
         }
-        double combined = 0.60 * (0.5 * rgbDiff) + 0.40 * (0.5 * lumaDiff);
+        return Math.min(1.0, Math.max(0.0, 0.5 * lumaDiff));
+    }
+
+    static double computeAplWarpedLumaHistDist(
+            float[] cur64, float[] prev64, float[] warpedScratch64, double curMean, double prevMean) {
+        double raw = 0.0;
+        for (int i = 0; i < 64; i++) {
+            float d = cur64[i] - prev64[i];
+            raw += (d < 0f ? -d : d);
+        }
+        raw = Math.min(1.0, Math.max(0.0, 0.5 * raw));
+        if (prevMean < 1.5 || curMean < 1.5) return raw;
+
+        double scale = curMean / prevMean;
+        if (scale < 0.40) scale = 0.40;
+        if (scale > 2.50) scale = 2.50;
+        if (Math.abs(scale - 1.0) < 0.03) return raw;
+
+        Arrays.fill(warpedScratch64, 0f);
+        float sum = 0f;
+        for (int i = 0; i < 64; i++) {
+            double srcPos = ((i + 0.5) / scale) - 0.5;
+            if (srcPos <= 0.0) {
+                warpedScratch64[i] = prev64[0];
+            } else if (srcPos >= 63.0) {
+                warpedScratch64[i] = prev64[63];
+            } else {
+                int lo = (int) Math.floor(srcPos);
+                float frac = (float) (srcPos - lo);
+                warpedScratch64[i] = prev64[lo] * (1f - frac) + prev64[lo + 1] * frac;
+            }
+            sum += warpedScratch64[i];
+        }
+        if (sum <= 1e-6f) return raw;
+        float invSum = 1f / sum;
+        double warped = 0.0;
+        for (int i = 0; i < 64; i++) {
+            float d = cur64[i] - warpedScratch64[i] * invSum;
+            warped += (d < 0f ? -d : d);
+        }
+        warped = Math.min(1.0, Math.max(0.0, 0.5 * warped));
+        return Math.min(raw, warped);
+    }
+
+    private static double computeHistDistance(
+            float[] rgbA, float[] rgbB, float[] lumaA, float[] lumaB) {
+        double combined = 0.60 * computeRgbHistDistance(rgbA, rgbB)
+                + 0.40 * computeLuma16Distance(lumaA, lumaB);
         return combined < 0.0 ? 0.0 : (combined > 1.0 ? 1.0 : combined);
     }
 

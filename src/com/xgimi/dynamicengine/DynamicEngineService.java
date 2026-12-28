@@ -487,7 +487,7 @@ public final class DynamicEngineService extends Service {
 
         @Override
         public String checkUpdatesJson(boolean forceRefresh) {
-            return releaseUpdater != null ? releaseUpdater.checkUpdatesJson(forceRefresh) : ReleaseUpdater.emptyStatusJson("1.8.0");
+            return releaseUpdater != null ? releaseUpdater.checkUpdatesJson(forceRefresh) : ReleaseUpdater.emptyStatusJson("1.9.0");
         }
 
         @Override
@@ -497,7 +497,7 @@ public final class DynamicEngineService extends Service {
 
         @Override
         public String getUpdateStateJson() {
-            return releaseUpdater != null ? releaseUpdater.getStateJson() : ReleaseUpdater.emptyStatusJson("1.8.0");
+            return releaseUpdater != null ? releaseUpdater.getStateJson() : ReleaseUpdater.emptyStatusJson("1.9.0");
         }
     };
 
@@ -545,7 +545,7 @@ public final class DynamicEngineService extends Service {
         sInstance = this;
         configStore = new ConfigStore(this);
         activeSettings = configStore.load();
-        String verName = "1.8.0";
+        String verName = "1.9.0";
         try {
             verName = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
         } catch (Throwable ignored) {}
