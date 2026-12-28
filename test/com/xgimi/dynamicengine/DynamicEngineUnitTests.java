@@ -76,6 +76,7 @@ public final class DynamicEngineUnitTests {
         testMadVrInspiredSceneStability();
         testDynamicContrastActiveAreaAndSpecularCap();
         testAntiClipToggleAndElbowLogic();
+        testPerModeScreenSizeAndGain();
 
         System.out.printf(Locale.US, "\nSUMMARY: %d passed, %d failed\n", passed, failed);
         if (failed > 0) System.exit(1);
@@ -1326,11 +1327,11 @@ public final class DynamicEngineUnitTests {
                 String baseUrl = "http://127.0.0.1:" + server.getPort();
 
                 HttpResp html = httpCall(baseUrl, "GET", "/", null, null);
-                check("Web UI GET / returns 200 HTML with v1.10.0 screen baseline, 3-slot presets, Glossary & Advanced drawer",
+                check("Web UI GET / returns 200 HTML with v1.11.0 screen baseline, 3-slot presets, Glossary & Advanced drawer",
                         html.code == 200
                                 && html.body.contains("XGIMI Titan Noir Dynamic Engine")
                                 && html.body.contains("Enter your Web Remote PIN")
-                                && html.body.contains("v1.10.0")
+                                && html.body.contains("v1.11.0")
                                 && html.body.contains("screenSizeSlider")
                                 && html.body.contains("screenGainSlider")
                                 && html.body.contains("3,481 lm")
@@ -1385,10 +1386,10 @@ public final class DynamicEngineUnitTests {
                 check("Web UI unauth /api/status returns 401", unauth.code == 401);
 
                 HttpResp authPre = httpCall(baseUrl, "GET", "/api/auth", null, null);
-                check("Web UI /api/auth unauthenticated=false v1.10.0",
+                check("Web UI /api/auth unauthenticated=false v1.11.0",
                         authPre.code == 200
                                 && authPre.body.contains("\"authenticated\":false")
-                                && authPre.body.contains("\"version\":\"1.10.0\""));
+                                && authPre.body.contains("\"version\":\"1.11.0\""));
 
                 HttpResp loginOk = httpCall(baseUrl, "POST", "/api/login", "{\"pin\":\"482915\"}", null);
                 check("Web UI valid PIN login returns 200 + HttpOnly SameSite cookie",
@@ -2892,7 +2893,7 @@ public final class DynamicEngineUnitTests {
                                 && icon.code == 200 && icon.body.contains("<svg")
                                 && disc.code == 200
                                 && disc.body.contains("\"app\":\"XgimiDynamicEngine\"")
-                                && disc.body.contains("\"version\":\"1.10.0\"")
+                                && disc.body.contains("\"version\":\"1.11.0\"")
                                 && !disc.body.contains("2468"));
 
                 int optCode = 0;
@@ -3406,6 +3407,104 @@ public final class DynamicEngineUnitTests {
         } catch (Exception e) {
             failed++;
             System.out.println("FAIL: testAntiClipToggleAndElbowLogic exception: " + e);
+            e.printStackTrace(System.out);
+        }
+    }
+
+    private static void testPerModeScreenSizeAndGain() {
+        // 1. Setting one mode's screen size/gain leaves the other 3 modes untouched
+        ConfigStore.Settings s = new ConfigStore.Settings();
+        s.applyIrisPreset(ConfigStore.IRIS_F40);
+        ConfigStore.applyScreenBaselineBoth(s, true);
+        int origSdrFloor = s.sdrDimmingFloor;
+        int origHdrFloor = s.hdrDimmingFloor;
+        int origHdr10pFloor = s.hdr10pDimmingFloor;
+        int origDvFloor = s.dvDimmingFloor;
+
+        String err = SettingsCodec.apply(
+                WebControlServer.parseFlatJsonObject("{\"dvScreenSizeInches\":180,\"dvScreenGainPct\":80}"), s);
+        check("Per-mode DV screen size/gain applies cleanly without affecting SDR/HDR10/HDR10+",
+                err == null
+                        && s.dvScreenSizeInches == 180 && s.dvScreenGainPct == 80
+                        && s.sdrScreenSizeInches == 120 && s.sdrScreenGainPct == 100
+                        && s.hdrScreenSizeInches == 120 && s.hdrScreenGainPct == 100
+                        && s.hdr10pScreenSizeInches == 120 && s.hdr10pScreenGainPct == 100
+                        && s.sdrDimmingFloor == origSdrFloor
+                        && s.hdrDimmingFloor == origHdrFloor
+                        && s.hdr10pDimmingFloor == origHdr10pFloor
+                        && s.dvDimmingFloor > origDvFloor);
+
+        // 2. Each of the 4 modes can hold distinct size, gain, and derived peak nits
+        SettingsCodec.apply(WebControlServer.parseFlatJsonObject(
+                "{\"sdrScreenSizeInches\":100,\"sdrScreenGainPct\":130,"
+                + "\"hdrScreenSizeInches\":135,\"hdrScreenGainPct\":110,"
+                + "\"hdr10pScreenSizeInches\":150,\"hdr10pScreenGainPct\":100,"
+                + "\"dvScreenSizeInches\":200,\"dvScreenGainPct\":60}"), s);
+        check("All 4 modes store distinct screen sizes & gains and monotonic peak nits",
+                s.screenSizeInches(ConfigStore.PROFILE_SDR) == 100
+                        && s.screenGainPct(ConfigStore.PROFILE_SDR) == 130
+                        && s.screenSizeInches(ConfigStore.PROFILE_HDR10) == 135
+                        && s.screenGainPct(ConfigStore.PROFILE_HDR10) == 110
+                        && s.screenSizeInches(ConfigStore.PROFILE_HDR10_PLUS) == 150
+                        && s.screenGainPct(ConfigStore.PROFILE_HDR10_PLUS) == 100
+                        && s.screenSizeInches(ConfigStore.PROFILE_DOLBY_VISION) == 200
+                        && s.screenGainPct(ConfigStore.PROFILE_DOLBY_VISION) == 60
+                        && s.measuredPeakNits(ConfigStore.PROFILE_SDR) > s.measuredPeakNits(ConfigStore.PROFILE_HDR10)
+                        && s.measuredPeakNits(ConfigStore.PROFILE_HDR10) > s.measuredPeakNits(ConfigStore.PROFILE_HDR10_PLUS)
+                        && s.measuredPeakNits(ConfigStore.PROFILE_HDR10_PLUS) > s.measuredPeakNits(ConfigStore.PROFILE_DOLBY_VISION));
+
+        // 3. Copy & Backup round-trip preserves all 4 independent screen size/gain pairs
+        ConfigStore.Settings copied = s.copy();
+        String bkJson = SettingsCodec.exportBackup(copied, PresetBook.starter(copied));
+        SettingsCodec.Backup restored = SettingsCodec.importBackup(bkJson, new ConfigStore.Settings());
+        check("Backup/restore preserves independent screen size & gain for all 4 modes",
+                restored.settings.sdrScreenSizeInches == 100 && restored.settings.sdrScreenGainPct == 130
+                        && restored.settings.hdrScreenSizeInches == 135 && restored.settings.hdrScreenGainPct == 110
+                        && restored.settings.hdr10pScreenSizeInches == 150 && restored.settings.hdr10pScreenGainPct == 100
+                        && restored.settings.dvScreenSizeInches == 200 && restored.settings.dvScreenGainPct == 60);
+
+        // 4. Legacy global screenSizeInches/screenGainPct still updates all 4 modes for backwards compatibility
+        ConfigStore.Settings legacy = new ConfigStore.Settings();
+        SettingsCodec.apply(WebControlServer.parseFlatJsonObject("{\"screenSizeInches\":150,\"screenGainPct\":120}"), legacy);
+        check("Legacy global screenSizeInches/screenGainPct updates all 4 modes",
+                legacy.sdrScreenSizeInches == 150 && legacy.hdrScreenSizeInches == 150
+                        && legacy.hdr10pScreenSizeInches == 150 && legacy.dvScreenSizeInches == 150
+                        && legacy.sdrScreenGainPct == 120 && legacy.dvScreenGainPct == 120);
+
+        // 5. Web UI & HTTP API expose per-mode screen size/gain controls and JSON fields
+        try {
+            final AtomicReference<ConfigStore.Settings> ref = new AtomicReference<>(s.copy());
+            WebControlServer srv = new WebControlServer(0, new WebControlServer.Backend() {
+                @Override public ConfigStore.Settings getSettings() { return ref.get(); }
+                @Override public void updateSettings(ConfigStore.Settings next) { ref.set(next.copy()); }
+                @Override public DynamicEngineService.TelemetrySnapshot getTelemetry() { return new DynamicEngineService.TelemetrySnapshot(); }
+                @Override public boolean isBypassActive() { return false; }
+                @Override public void setBypassActive(boolean bypass) {}
+                @Override public PresetBook getPresets() { return PresetBook.starter(ref.get()); }
+                @Override public void updatePresets(PresetBook book) {}
+            });
+            srv.start();
+            try {
+                String baseUrl = "http://127.0.0.1:" + srv.getPort();
+                String html = httpCall(baseUrl, "GET", "/", null, null).body;
+                HttpResp post = httpCall(baseUrl, "POST", "/api/config",
+                        "{\"hdr10pScreenSizeInches\":165,\"hdr10pScreenGainPct\":90}", null);
+                check("Web UI serves per-mode screen calibration tabs and /api/config updates hdr10p independently",
+                        html.contains("id=\"scTabSdr\"") && html.contains("id=\"scTabDv\"")
+                                && html.contains("data-pset=\"ScreenSizeInches\"")
+                                && html.contains("data-pset=\"ScreenGainPct\"")
+                                && post.code == 200
+                                && ref.get().hdr10pScreenSizeInches == 165
+                                && ref.get().hdr10pScreenGainPct == 90
+                                && ref.get().dvScreenSizeInches == 200
+                                && post.body.contains("\"hdr10pScreenSizeInches\":165")
+                                && post.body.contains("\"dvScreenSizeInches\":200"));
+            } finally {
+                srv.stop();
+            }
+        } catch (Exception e) {
+            failed++;
+            System.out.println("FAIL: testPerModeScreenSizeAndGain exception: " + e);
             e.printStackTrace(System.out);
         }
     }
