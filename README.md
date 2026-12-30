@@ -1,4 +1,4 @@
-# XGIMI Dynamic Engine (`v1.13.3`) — XGIMI Titan Noir
+# XGIMI Dynamic Engine (`v1.13.4`) — XGIMI Titan Noir
 
 Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardware Dynamic Gamma LUT (`0..4095`)**, **immediate Fade-to-Black (FFTB) laser blackout**, **4 independent picture profiles (`SDR`, `HDR10`, `HDR10+`, `Dolby Vision`)**, **native Dolby Vision DM4 screen-size/gain sync**, and a **LAN Web Remote with Live Histogram & Luma Waveform Video and Interactive EOTF/Gamma Graph** for the **XGIMI Titan Noir** (`H0063` / MediaTek MT9655 / Android 14).
 
@@ -7,6 +7,12 @@ Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardwa
 - **One-click Windows installer & uninstaller included** (`Install.bat` / `Uninstall.bat`).
 
 ---
+
+## What's New (`v1.13.4`)
+
+- **Dedicated 3D Box with Manual 3D Mode Switcher:** Upgraded the Web UI **3D** box with direct hardware switcher buttons for every 3D mode (**`2D (Off)`**, **`Side-by-Side`**, **`Top-Bottom`**, **`Frame-Packed`**, and **`2D → 3D`** via `POST /api/3d-mode` → `IDisplayManager.enable3D()`), live active-mode highlighting, Auto-Detect 3D toggle, Anti-Magenta 3D Mode toggle, and 0%–15% LUT compression controls all in one box. Manual mode selections are respected by Auto-Detect.
+- **Anti-Aliased Smoothed + Coarse RGB Stereo 3D Detection:** Added seam-preserving `3×3` Gaussian smoothing within each eye half plus coarse `32×18` block-averaged RGB color correlation to eliminate sub-15px point-sampling aliasing on real 1080p Half-SBS / Half-TAB video, and exposed live **`SBS 0.xx / TAB 0.xx`** match scores in the 3D box header.
+- **Tests:** `290/290` desktop unit tests passing; APK signature verified; includes `XgimiDynamicEngine-v1.13.4-InstallPackage.zip`.
 
 ## What's New (`v1.13.3`)
 
