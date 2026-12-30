@@ -1,4 +1,4 @@
-# XGIMI Dynamic Engine (`v1.13.2`) — XGIMI Titan Noir
+# XGIMI Dynamic Engine (`v1.13.3`) — XGIMI Titan Noir
 
 Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardware Dynamic Gamma LUT (`0..4095`)**, **immediate Fade-to-Black (FFTB) laser blackout**, **4 independent picture profiles (`SDR`, `HDR10`, `HDR10+`, `Dolby Vision`)**, **native Dolby Vision DM4 screen-size/gain sync**, and a **LAN Web Remote with Live Histogram & Luma Waveform Video and Interactive EOTF/Gamma Graph** for the **XGIMI Titan Noir** (`H0063` / MediaTek MT9655 / Android 14).
 
@@ -7,6 +7,14 @@ Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardwa
 - **One-click Windows installer & uninstaller included** (`Install.bat` / `Uninstall.bat`).
 
 ---
+
+## What's New (`v1.13.3`)
+
+- **Much More Reliable SBS & TAB 3D Auto-Detection:** Rebuilt the visual Side-by-Side and Top-and-Bottom 3D detector with **per-patch local horizontal disparity matching** (`6×3` patches with `dx ∈ [-4..+4]` for SBS; `4×4` patches with `dx ∈ [-6..+6]` for TAB) so simultaneous foreground/background 3D parallax matches independently, automatic skipping of 2.39:1 letterbox bars inside each eye, parallax-invariant row-profile correlation, and a **leaky confidence counter** (`+2` match, `-1` clear 2D, `0` hold on dark/flat inconclusive frames) so dark scenes and high-motion cuts never reset detection or drop out of 3D.
+- **Optional Step 1 Toggles — Smart Perceptual Dimming & Center-Weighted Metering:** Kept the original **Classic Hybrid + Full-Frame** mode as the default (`OFF`) and added two per-mode toggles (with plain-English **Benefits** and **Costs** bullets, saved in presets and backups):
+  - **Smart Perceptual:** Combines perceptual Log-Key luminance, Peak-RGB Highlight-Area Knee Budget (`1%`/`2%`/`3%` for Mild/Standard/Aggressive), and Shadow-Benefit gating to protect bright subjects while deepening night scenes and avoiding pointless dimming on flat gray frames.
+  - **Center-Weighted Metering:** Prioritizes the central 60% of the screen (`4×` core, `2×` mid-ring, `1×` outer edges) to focus on main subjects and ignore corner logos/edge lamps.
+- **Tests:** `290/290` desktop unit tests passing; APK signature verified; includes `XgimiDynamicEngine-v1.13.3-InstallPackage.zip`.
 
 ## What's New (`v1.13.2`)
 
