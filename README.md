@@ -1,4 +1,4 @@
-# XGIMI Dynamic Engine (`v1.13.1`) — XGIMI Titan Noir
+# XGIMI Dynamic Engine (`v1.13.2`) — XGIMI Titan Noir
 
 Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardware Dynamic Gamma LUT (`0..4095`)**, **immediate Fade-to-Black (FFTB) laser blackout**, **4 independent picture profiles (`SDR`, `HDR10`, `HDR10+`, `Dolby Vision`)**, **native Dolby Vision DM4 screen-size/gain sync**, and a **LAN Web Remote with Live Histogram & Luma Waveform Video and Interactive EOTF/Gamma Graph** for the **XGIMI Titan Noir** (`H0063` / MediaTek MT9655 / Android 14).
 
@@ -7,6 +7,14 @@ Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardwa
 - **One-click Windows installer & uninstaller included** (`Install.bat` / `Uninstall.bat`).
 
 ---
+
+## What's New (`v1.13.2`)
+
+- **Auto-Detect 3D for All Modes (Frame-Packed, Side-by-Side & Top-Bottom):** Extended the **Auto-Detect 3D** toggle (`Auto-Detect 3D (FP/SBS/TAB)`) in the standalone **3D Mode** card to automatically detect **Side-by-Side (SBS)** and **Top-and-Bottom (TAB)** 3D video in addition to **Frame-Packed (FP)** HDMI timing:
+  - **Frame-Packed 3D:** Detected via HDMI timing (`1920×2205` / `1280×1470`, 2-poll / ~1 s confirm) → switches via `enable3D(4)`.
+  - **Side-by-Side & Top-Bottom 3D:** Detected visually from the live `128×72` luma grid using disparity-tolerant (`dx ∈ [-2..+2]`) normalized cross-correlation, brightness/contrast floors, cross-axis rejection, and center-seam discontinuity gating (5-poll / ~2.5 s confirm) → switches via `enable3D(2)` (SBS) or `enable3D(3)` (TAB).
+  - Automatically enables **3D Mode** anti-magenta LUT compression on 3D entry and cleanly reverts to **2D** (`enable3D(1)`) + restores your prior **3D Mode** state when the 3D signal ends. Live status readout shows the active detected format (`[Frame-Packed 3D]`, `[Side-by-Side 3D]`, or `[Top-Bottom 3D]`).
+- **Tests:** `285/285` desktop unit tests passing; APK signature verified; includes `XgimiDynamicEngine-v1.13.2-InstallPackage.zip`.
 
 ## What's New (`v1.13.1`)
 
