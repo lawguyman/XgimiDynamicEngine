@@ -1,4 +1,4 @@
-# XGIMI Dynamic Engine (`v1.13.4`) — XGIMI Titan Noir
+# XGIMI Dynamic Engine (`v1.13.5`) — XGIMI Titan Noir
 
 Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardware Dynamic Gamma LUT (`0..4095`)**, **immediate Fade-to-Black (FFTB) laser blackout**, **4 independent picture profiles (`SDR`, `HDR10`, `HDR10+`, `Dolby Vision`)**, **native Dolby Vision DM4 screen-size/gain sync**, and a **LAN Web Remote with Live Histogram & Luma Waveform Video and Interactive EOTF/Gamma Graph** for the **XGIMI Titan Noir** (`H0063` / MediaTek MT9655 / Android 14).
 
@@ -7,6 +7,11 @@ Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardwa
 - **One-click Windows installer & uninstaller included** (`Install.bat` / `Uninstall.bat`).
 
 ---
+
+## What's New (`v1.13.5`)
+
+- **Fixed 3D SBS / TAB 6-Second Dropout Loop:** On Titan Noir, `VSSCapture` (`MON_OUT`) captures the unpacked single-eye frame once `enable3D(SBS)` or `enable3D(TAB)` turns on, which previously caused the visual 3D detector to think the signal returned to 2D and drop back out of 3D every ~6 seconds. Visual SBS/TAB 3D now **stays locked in 3D** once triggered and only exits when HDMI resolution changes (e.g., player returns to 4K UI or switches input) or you manually switch back to **2D (Off)** from the Web UI **3D** box or projector remote (with a 15-second cooldown so Auto-Detect won't immediately re-enter 3D). Frame-Packed 3D continues to auto-enter and auto-exit immediately from HDMI timing.
+- **Tests:** `290/290` desktop unit tests passing; APK signature verified; includes `XgimiDynamicEngine-v1.13.5-InstallPackage.zip`.
 
 ## What's New (`v1.13.4`)
 
