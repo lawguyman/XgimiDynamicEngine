@@ -1,4 +1,4 @@
-# XGIMI Dynamic Engine (`v1.13.0`) — XGIMI Titan Noir
+# XGIMI Dynamic Engine (`v1.13.1`) — XGIMI Titan Noir
 
 Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardware Dynamic Gamma LUT (`0..4095`)**, **immediate Fade-to-Black (FFTB) laser blackout**, **4 independent picture profiles (`SDR`, `HDR10`, `HDR10+`, `Dolby Vision`)**, **native Dolby Vision DM4 screen-size/gain sync**, and a **LAN Web Remote with Live Histogram & Luma Waveform Video and Interactive EOTF/Gamma Graph** for the **XGIMI Titan Noir** (`H0063` / MediaTek MT9655 / Android 14).
 
@@ -7,6 +7,11 @@ Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardwa
 - **One-click Windows installer & uninstaller included** (`Install.bat` / `Uninstall.bat`).
 
 ---
+
+## What's New (`v1.13.1`)
+
+- **Auto-Detect Frame-Packed 3D & Hardware Switching:** Added an **ON / OFF** toggle (`Auto-Detect Frame-Packed 3D`) inside the standalone **3D Mode** card. Polls HDMI timing (`IGmTvManager.getHdmiInfo()`, detecting standard `1920×2205` 1080p and `1280×1470` 720p Frame-Packed 3D signals with 2-poll debounce) and automatically switches the projector into Frame-Packed 3D (`IDisplayManager.enable3D(4)`) + enables 3D Mode anti-magenta LUT compression, then cleanly reverts back to 2D (`enable3D(1)`) and restores your prior 3D Mode state when the signal returns to 2D. Includes live `HW 3D` and HDMI resolution status on the card.
+- **Tests:** `284/284` desktop unit tests passing; APK signature verified; includes `XgimiDynamicEngine-v1.13.1-InstallPackage.zip`.
 
 ## What's New (`v1.13.0`)
 
@@ -144,7 +149,7 @@ Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardwa
 Stock XGIMI Titan Noir Max firmware hides Developer Options and its file manager **won't open `.apk` files** (they must be renamed to **`.apk1`**). **`Install.bat` handles everything automatically**, including first-time Network ADB setup via SystemUI Tuner.
 
 ### Install Steps
-1. Download and **unzip** `XgimiDynamicEngine-v1.13.0-InstallPackage.zip`.
+1. Download and **unzip** `XgimiDynamicEngine-v1.13.1-InstallPackage.zip`.
 2. Double-click **`Install.bat`** (or run `.\Install-XgimiTitanNoir.ps1` in PowerShell).
 3. If `adb.exe` isn't installed on your PC, the script offers to download **Google Android Platform-Tools** (~8 MB) automatically.
 4. Enter your Titan Noir's IP address (found in **Settings → Network & Internet**).
@@ -153,7 +158,7 @@ Stock XGIMI Titan Noir Max firmware hides Developer Options and its file manager
    - Detects your removable **FAT32 or exFAT USB stick** and copies `SystemUITuner.apk1` to it.
    - Walks you through opening **`SystemUITuner.apk1`** in the projector's **File Manager → Package installer** (allow Unknown sources if asked), then opening **SystemUI Tuner** and tapping **OK** to enable USB debugging (which turns on Network ADB on port `5555` and persists across reboots).
    - Retries connecting to `<PROJECTOR_IP>:5555` once you press **Enter**.
-6. Once connected, the script automatically removes any legacy `com.xgimi.eblcontrol`, installs **`XgimiDynamicEngine-v1.13.0.apk`**, grants **`SYSTEM_ALERT_WINDOW`** + **`REQUEST_INSTALL_PACKAGES`** + Android 14 package/UID **`ACCESS_RESTRICTED_SETTINGS`**, enables and verifies **`RemoteHotkeyService`** (Accessibility hotkeys), and launches the app.
+6. Once connected, the script automatically removes any legacy `com.xgimi.eblcontrol`, installs **`XgimiDynamicEngine-v1.13.1.apk`**, grants **`SYSTEM_ALERT_WINDOW`** + **`REQUEST_INSTALL_PACKAGES`** + Android 14 package/UID **`ACCESS_RESTRICTED_SETTINGS`**, enables and verifies **`RemoteHotkeyService`** (Accessibility hotkeys), and launches the app.
 7. Toggle **Engine: ON** on the projector, or open **`http://<PROJECTOR_IP>:8787`** on your phone/tablet (**no PIN required by default**; add an optional custom 4–8 digit PIN anytime under **Web Remote PIN Lock** at the top of the page).
 
 > **Security heads-up:** Stock Titan Noir firmware does not check ADB keys on port `5555`, so anyone on your local network can get a shell with no prompt. **Never port-forward TCP port `5555` on your router.** Credit for the `.apk1` + SystemUI Tuner Network ADB method goes to the **Lumen OS** project (Play 6 install guide).
@@ -164,7 +169,7 @@ Stock XGIMI Titan Noir Max firmware hides Developer Options and its file manager
 ```powershell
 adb connect <PROJECTOR_IP>:5555
 adb -s <PROJECTOR_IP>:5555 uninstall com.xgimi.eblcontrol
-adb -s <PROJECTOR_IP>:5555 install -r XgimiDynamicEngine-v1.13.0.apk
+adb -s <PROJECTOR_IP>:5555 install -r XgimiDynamicEngine-v1.13.1.apk
 adb -s <PROJECTOR_IP>:5555 shell appops set com.xgimi.dynamicengine SYSTEM_ALERT_WINDOW allow
 adb -s <PROJECTOR_IP>:5555 shell appops set com.xgimi.dynamicengine ACCESS_RESTRICTED_SETTINGS allow
 adb -s <PROJECTOR_IP>:5555 shell settings put secure enabled_accessibility_services com.xgimi.dynamicengine/com.xgimi.dynamicengine.RemoteHotkeyService
