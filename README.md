@@ -1,4 +1,4 @@
-# XGIMI Dynamic Engine (`v1.13.5`) — XGIMI Titan Noir
+# XGIMI Dynamic Engine (`v1.14.0`) — XGIMI Titan Noir
 
 Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardware Dynamic Gamma LUT (`0..4095`)**, **immediate Fade-to-Black (FFTB) laser blackout**, **4 independent picture profiles (`SDR`, `HDR10`, `HDR10+`, `Dolby Vision`)**, **native Dolby Vision DM4 screen-size/gain sync**, and a **LAN Web Remote with Live Histogram & Luma Waveform Video and Interactive EOTF/Gamma Graph** for the **XGIMI Titan Noir** (`H0063` / MediaTek MT9655 / Android 14).
 
@@ -7,6 +7,11 @@ Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardwa
 - **One-click Windows installer & uninstaller included** (`Install.bat` / `Uninstall.bat`).
 
 ---
+
+## What's New (`v1.14.0`)
+
+- **Auto Color Space per Source:** Added a dedicated **Auto Color Space** box in the Web Remote (using Titan Noir's `IDisplayManager.switchDispColorSpace` / `getDispColorSpace` HAL) that automatically switches the projector's hardware color space whenever the input signal format changes. Defaults to **SDR → Rec.709** and **HDR10 / HDR10+ / Dolby Vision → BT.2020**, with per-format customization buttons (**`Rec.709`**, **`DCI-P3`**, **`BT.2020`**, **`Native`**, **`Auto`**) that also switch hardware immediately, live `HW` color space readout, and full JSON backup/restore persistence.
+- **Tests:** `292/292` desktop unit tests passing; APK signature verified; includes `XgimiDynamicEngine-v1.14.0-InstallPackage.zip`.
 
 ## What's New (`v1.13.5`)
 
