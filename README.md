@@ -1,12 +1,36 @@
-# XGIMI Dynamic Engine (`v1.14.0`) — XGIMI Titan Noir
+# XGIMI Dynamic Engine (`v1.15.1`) — XGIMI Titan Noir
 
-Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardware Dynamic Gamma LUT (`0..4095`)**, **immediate Fade-to-Black (FFTB) laser blackout**, **4 independent picture profiles (`SDR`, `HDR10`, `HDR10+`, `Dolby Vision`)**, **native Dolby Vision DM4 screen-size/gain sync**, and a **LAN Web Remote with Live Histogram & Luma Waveform Video and Interactive EOTF/Gamma Graph** for the **XGIMI Titan Noir** (`H0063` / MediaTek MT9655 / Android 14).
+Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardware Dynamic Gamma LUT (`0..4095`)**, **immediate Fade-to-Black (FFTB) laser blackout**, **4 independent picture profiles (`SDR`, `HDR10`, `HDR10+`, `Dolby Vision`)**, **native Dolby Vision DM4 screen-size/gain sync**, **hardware Variable Refresh Rate (VRR) control with automatic HDR10/DV recovery**, **auto color space & 3D switching**, and a **LAN Web Remote with Live Histogram & Luma Waveform Video and Interactive EOTF/Gamma Graph** for the **XGIMI Titan Noir** (`H0063` / MediaTek MT9655 / Android 14).
 
 - **100% RAM-only hardware writes** — zero flash/NVRAM wear (`bSave=false` laser writes and pure RAM `disp_set_gamma_curve` 256-pt LUT writes). Disabling, bypassing, or uninstalling restores 100% factory laser and neutral identity LUT.
 - **No Shizuku or root required** — runs natively as a foreground Android service and survives reboots cleanly.
 - **One-click Windows installer & uninstaller included** (`Install.bat` / `Uninstall.bat`).
 
 ---
+
+## What's New (`v1.15.1`)
+
+- **Automatic VRR Recovery on HDR10 & Dolby Vision Format Switches (`VrrWatchdog`):**
+  - Fixes a Titan Noir firmware quirk where starting HDR10 or Dolby Vision playback (e.g., from an Oppo 203 or the Titan Noir file manager) with VRR ON causes the projector firmware to auto-disable VRR and leave the picture blank/black.
+  - When **VRR: ON** is enabled, the engine now detects firmware VRR drops, waits `900 ms` after the HDR10 / Dolby Vision format switch settles (extending the settle window if a format switch confirms mid-transition), and automatically re-applies `setVrrModeEnable(true)` to restore video cleanly.
+  - Retries up to 3 times (`3.5 s` cooldown) for slow HDMI/DV handshakes, and immediately cancels recovery when you tap **VRR: OFF**.
+- **FFTB Handshake Protection:** Suppresses FFTB and ensures the laser gate is open during the VRR settle & HDMI handshake window so black transition frames never trigger FFTB on top of the handshake.
+- **Tests:** `301/301` desktop unit tests passing; APK signature verified; includes `XgimiDynamicEngine-v1.15.1-Installer.zip` and `XgimiDynamicEngine-v1.15.1-Source.zip`.
+
+## What's New (`v1.15.0`)
+
+- **Hardware Variable Refresh Rate (VRR) Toggle:** Added a movable, customizable **Variable Refresh Rate (VRR)** card (`#vrrCard`) to the Web Remote (`POST /api/vrr` → `IGmTvManager` `setVRRModeEnable(state, source)` / `getVRREnableState(source)`) with **`VRR: ON`** / **`VRR: OFF`** buttons and live **`HW: ON` / `HW: OFF`** telemetry readout.
+- **Tests:** `293/293` desktop unit tests passing; APK signature verified.
+
+## What's New (`v1.14.2`)
+
+- **Movable & Customizable 3D Menu:** Moved the **3D** card inside the customizable Web UI layout root so it can be reordered, moved into custom categories, and resized alongside all other control cards.
+- **Tests:** `292/292` desktop unit tests passing; APK signature verified.
+
+## What's New (`v1.14.1`)
+
+- **3D Box Cleanup:** Removed the unsupported **`2D → 3D`** button from the Web UI 3D box (Titan Noir's MT9655 scaler firmware only supports `2D (Off)`, `Side-by-Side`, `Top-Bottom`, and `Frame-Packed`).
+- **Tests:** `292/292` desktop unit tests passing; APK signature verified; includes `XgimiDynamicEngine-v1.14.1-InstallPackage.zip`.
 
 ## What's New (`v1.14.0`)
 
@@ -181,7 +205,7 @@ Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardwa
 Stock XGIMI Titan Noir Max firmware hides Developer Options and its file manager **won't open `.apk` files** (they must be renamed to **`.apk1`**). **`Install.bat` handles everything automatically**, including first-time Network ADB setup via SystemUI Tuner.
 
 ### Install Steps
-1. Download and **unzip** `XgimiDynamicEngine-v1.13.1-InstallPackage.zip`.
+1. Download and **unzip** `XgimiDynamicEngine-v1.13.1-InstallPackage.zip` (or download `XgimiDynamicEngine-v1.13.1.apk` directly from Releases).
 2. Double-click **`Install.bat`** (or run `.\Install-XgimiTitanNoir.ps1` in PowerShell).
 3. If `adb.exe` isn't installed on your PC, the script offers to download **Google Android Platform-Tools** (~8 MB) automatically.
 4. Enter your Titan Noir's IP address (found in **Settings → Network & Internet**).
@@ -201,7 +225,7 @@ Stock XGIMI Titan Noir Max firmware hides Developer Options and its file manager
 ```powershell
 adb connect <PROJECTOR_IP>:5555
 adb -s <PROJECTOR_IP>:5555 uninstall com.xgimi.eblcontrol
-adb -s <PROJECTOR_IP>:5555 install -r XgimiDynamicEngine-v1.13.1.apk
+adb -s <PROJECTOR_IP>:5555 install -r XgimiDynamicEngine-v1.11.0.apk
 adb -s <PROJECTOR_IP>:5555 shell appops set com.xgimi.dynamicengine SYSTEM_ALERT_WINDOW allow
 adb -s <PROJECTOR_IP>:5555 shell appops set com.xgimi.dynamicengine ACCESS_RESTRICTED_SETTINGS allow
 adb -s <PROJECTOR_IP>:5555 shell settings put secure enabled_accessibility_services com.xgimi.dynamicengine/com.xgimi.dynamicengine.RemoteHotkeyService
