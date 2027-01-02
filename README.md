@@ -1,4 +1,4 @@
-# XGIMI Dynamic Engine (`v1.15.5`) — XGIMI Titan Noir
+# XGIMI Dynamic Engine (`v1.15.6`) — XGIMI Titan Noir
 
 Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardware Dynamic Gamma LUT (`0..4095`)**, **immediate Fade-to-Black (FFTB) laser blackout**, **4 independent picture profiles (`SDR`, `HDR10`, `HDR10+`, `Dolby Vision`)**, **native Dolby Vision DM4 screen-size/gain sync**, **hardware Variable Refresh Rate (VRR) control with automatic HDR10/DV recovery**, **auto color space & 3D switching**, and a **LAN Web Remote with Live Histogram & Luma Waveform Video and Interactive EOTF/Gamma Graph** for the **XGIMI Titan Noir** (`H0063` / MediaTek MT9655 / Android 14).
 
@@ -7,6 +7,12 @@ Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardwa
 - **One-click Windows installer & uninstaller included** (`Install.bat` / `Uninstall.bat`).
 
 ---
+
+## What's New (`v1.15.6`)
+
+- **Seamless 120 ms Raised-Cosine Iris-to-Laser Handoff:** Smoothly ramps `T_iris` along a `120 ms` raised-cosine S-curve (`0.5 - 0.5·cos(πu)`) at ~60 Hz via `advance()` while dispatching `IGmFactoryManager.setLensIrisLevel` asynchronously on a dedicated background thread (`DynEngineIrisStep`), eliminating the brief blink during mechanical iris blade travel.
+- **Flash-Proof Iris Cut Gating:** Gates immediate iris cuts strictly on confirmed 2-frame cuts (`nowMs < cutModeUntilMs`) so 1-frame lightning/muzzle flashes never trip the mechanical iris.
+- **Tests:** `306/306` desktop unit tests passing; APK signature verified; live-verified on XGIMI Titan Noir.
 
 ## What's New (`v1.15.5`)
 
