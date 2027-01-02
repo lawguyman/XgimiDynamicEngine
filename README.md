@@ -1,4 +1,4 @@
-# XGIMI Dynamic Engine (`v1.15.13`) — XGIMI Titan Noir
+# XGIMI Dynamic Engine (`v1.15.14`) — XGIMI Titan Noir
 
 Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardware Dynamic Gamma LUT (`0..4095`)**, **immediate Fade-to-Black (FFTB) laser blackout**, **4 independent picture profiles (`SDR`, `HDR10`, `HDR10+`, `Dolby Vision`)**, **native Dolby Vision DM4 screen-size/gain sync**, **hardware Variable Refresh Rate (VRR) control with automatic HDR10/DV recovery**, **auto color space & 3D switching**, and a **LAN Web Remote with Live Histogram & Luma Waveform Video and Interactive EOTF/Gamma Graph** for the **XGIMI Titan Noir** (`H0063` / MediaTek MT9655 / Android 14).
 
@@ -7,6 +7,13 @@ Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardwa
 - **One-click Windows installer & uninstaller included** (`Install.bat` / `Uninstall.bat`).
 
 ---
+
+## What's New (`v1.15.14`)
+
+- **Ultra-Dark Only Custom Dynamic Iris Mode (New Default):** Added **`Ultra-Dark Only (APL ≤ 0.8%)`** vs **`All Dark Cuts`** under **Step 2 → Custom Dynamic Iris → When Iris Engages** (persisted across reboots & JSON backups).
+  - Keeps the iris parked at **Max Open** across ~95% of a movie so the silent RAM-only laser (`33.4%` floor) + 256-pt LUT handles normal and medium-dark scenes invisibly with zero mechanical movement.
+  - Engages the physical iris strictly on confirmed cuts into true ultra-dark scenes (starfields, caves, *1917* staircase — **`APL ≤ 0.8%`** with the laser already at its floor), then opens back to **Max Open** when cutting back out to normal scenes.
+- **Tests:** `309/309` desktop unit tests passing; APK signature verified; live-verified on XGIMI Titan Noir.
 
 ## What's New (`v1.15.13`)
 
