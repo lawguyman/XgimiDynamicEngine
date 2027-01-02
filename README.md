@@ -1,4 +1,4 @@
-# XGIMI Dynamic Engine (`v1.15.4`) — XGIMI Titan Noir
+# XGIMI Dynamic Engine (`v1.15.5`) — XGIMI Titan Noir
 
 Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardware Dynamic Gamma LUT (`0..4095`)**, **immediate Fade-to-Black (FFTB) laser blackout**, **4 independent picture profiles (`SDR`, `HDR10`, `HDR10+`, `Dolby Vision`)**, **native Dolby Vision DM4 screen-size/gain sync**, **hardware Variable Refresh Rate (VRR) control with automatic HDR10/DV recovery**, **auto color space & 3D switching**, and a **LAN Web Remote with Live Histogram & Luma Waveform Video and Interactive EOTF/Gamma Graph** for the **XGIMI Titan Noir** (`H0063` / MediaTek MT9655 / Android 14).
 
@@ -7,6 +7,11 @@ Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardwa
 - **One-click Windows installer & uninstaller included** (`Install.bat` / `Uninstall.bat`).
 
 ---
+
+## What's New (`v1.15.5`)
+
+- **Live Current Iris Position Meter:** Added a real-time **Current Iris Position** meter bar inside **Status & Tools**, backed directly by `IGmFactoryManager.getLensIrisLevel()` hardware readback (`f/7.0 → f/5.5 → f/4.0 → f/3.0 → f/2.0`), showing the live physical F-stop, relative light `%`, active mode (`Custom`, `Native Dynamic`, or `Fixed`), and a shaded band for your Custom Dynamic Iris `[Min Close .. Max Open]` range.
+- **Tests:** `305/305` desktop unit tests passing; APK signature verified; live-installed on XGIMI Titan Noir.
 
 ## What's New (`v1.15.4`)
 
