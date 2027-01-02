@@ -1,4 +1,4 @@
-# XGIMI Dynamic Engine (`v1.15.7`) — XGIMI Titan Noir
+# XGIMI Dynamic Engine (`v1.15.13`) — XGIMI Titan Noir
 
 Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardware Dynamic Gamma LUT (`0..4095`)**, **immediate Fade-to-Black (FFTB) laser blackout**, **4 independent picture profiles (`SDR`, `HDR10`, `HDR10+`, `Dolby Vision`)**, **native Dolby Vision DM4 screen-size/gain sync**, **hardware Variable Refresh Rate (VRR) control with automatic HDR10/DV recovery**, **auto color space & 3D switching**, and a **LAN Web Remote with Live Histogram & Luma Waveform Video and Interactive EOTF/Gamma Graph** for the **XGIMI Titan Noir** (`H0063` / MediaTek MT9655 / Android 14).
 
@@ -7,6 +7,14 @@ Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardwa
 - **One-click Windows installer & uninstaller included** (`Install.bat` / `Uninstall.bat`).
 
 ---
+
+## What's New (`v1.15.13`)
+
+- **Custom Dynamic Iris — Measured Blade-Travel Sync, Strict Cut-Only Lock & Max Stops per Cut:**
+  - **User-Selectable `Max Stops per Cut`:** New **`1 Stop (240ms)`** (default), **`2 Stops (350ms)`**, and **`Full Range`** buttons right under **Min Close** (persisted across reboots & JSON backups), capping mechanical iris travel per cut to eliminate slow `740 ms` 3–4 stop swings.
+  - **Measured Physical Blade-Travel Ramp (`240 / 350 / 740 ms`):** Syncs the raised-cosine `T_iris` laser + LUT handoff to Titan Noir's actual measured motor travel times (`1 stop = 240 ms`, `2 stops = 350 ms`, `3–4 stops = 740 ms`), eliminating the dark dip / bright flash during mechanical travel.
+  - **Strict Cut-Only + Bright-Scene Escape + Pure-Black Fade Guard:** Snaps strictly **once per confirmed hard scene cut** using the new shot's `rampTarget` (zero double-bounces, zero mid-shot iris moves on dark/medium shots `APL < 6%`), skips closing on pure-black fade-outs (`APL < 0.05%`, `P99.5 < 15%`), and opens cleanly via **Bright-Scene Escape** if a continuous shot enters a genuinely bright scene (`APL >= 6%` & `>= 1.5×` for `>= 1.0 s`).
+- **Tests:** `308/308` desktop unit tests passing; APK signature verified; live-verified on XGIMI Titan Noir.
 
 ## What's New (`v1.15.7`)
 
