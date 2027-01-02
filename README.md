@@ -1,4 +1,4 @@
-# XGIMI Dynamic Engine (`v1.15.1`) — XGIMI Titan Noir
+# XGIMI Dynamic Engine (`v1.15.2`) — XGIMI Titan Noir
 
 Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardware Dynamic Gamma LUT (`0..4095`)**, **immediate Fade-to-Black (FFTB) laser blackout**, **4 independent picture profiles (`SDR`, `HDR10`, `HDR10+`, `Dolby Vision`)**, **native Dolby Vision DM4 screen-size/gain sync**, **hardware Variable Refresh Rate (VRR) control with automatic HDR10/DV recovery**, **auto color space & 3D switching**, and a **LAN Web Remote with Live Histogram & Luma Waveform Video and Interactive EOTF/Gamma Graph** for the **XGIMI Titan Noir** (`H0063` / MediaTek MT9655 / Android 14).
 
@@ -7,6 +7,18 @@ Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardwa
 - **One-click Windows installer & uninstaller included** (`Install.bat` / `Uninstall.bat`).
 
 ---
+
+## What's New (`v1.15.2`)
+
+- **Calibrated 150" Lux-Meter Iris Lumens:** Replaced ISO-chart lumen estimates with direct 100% white lux meter measurements across all 6 Titan Noir iris stops on a 150" 16:9 screen (`6.2027 m²`):
+  - **`f/2.0`:** `455 lux` → **`2,822 lm`** (`1.000`)
+  - **`f/3.0`:** `350 lux` → **`2,171 lm`** (`0.769`)
+  - **`Dynamic`:** `335 lux` → **`2,078 lm`** (`0.736`)
+  - **`f/4.0`:** `272 lux` → **`1,687 lm`** (`0.598`)
+  - **`f/5.5`:** `181 lux` → **`1,123 lm`** (`0.398`)
+  - **`f/7.0`:** `92 lux` → **`571 lm`** (`0.202` — `4.95×` optical iris range)
+- **More Accurate HDR Dimming & Anti-Clip:** HDR dimming triggers, baseline floors/knees, and Anti-Clip thresholds now track true screen brightness (`Peak Nits = Lux / π` at 150" 1.0G, scaled by your screen size & gain) instead of overestimating brightness by `1.3×–1.6×` on `f/4.0` / `f/5.5`.
+- **Tests:** `301/301` desktop unit tests passing; APK signature verified; includes `XgimiDynamicEngine-v1.15.2-Installer.zip` and `XgimiDynamicEngine-v1.15.2-Source.zip`.
 
 ## What's New (`v1.15.1`)
 
