@@ -1,4 +1,4 @@
-# XGIMI Dynamic Engine (`v1.15.2`) — XGIMI Titan Noir
+# XGIMI Dynamic Engine (`v1.15.3`) — XGIMI Titan Noir
 
 Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardware Dynamic Gamma LUT (`0..4095`)**, **immediate Fade-to-Black (FFTB) laser blackout**, **4 independent picture profiles (`SDR`, `HDR10`, `HDR10+`, `Dolby Vision`)**, **native Dolby Vision DM4 screen-size/gain sync**, **hardware Variable Refresh Rate (VRR) control with automatic HDR10/DV recovery**, **auto color space & 3D switching**, and a **LAN Web Remote with Live Histogram & Luma Waveform Video and Interactive EOTF/Gamma Graph** for the **XGIMI Titan Noir** (`H0063` / MediaTek MT9655 / Android 14).
 
@@ -7,6 +7,15 @@ Real-time **fine RAM-only laser dimming (`3..1000`)**, **256-point 12-bit hardwa
 - **One-click Windows installer & uninstaller included** (`Install.bat` / `Uninstall.bat`).
 
 ---
+
+## What's New (`v1.15.3`)
+
+- **Custom Dynamic Iris (`Max Open` / `Min Close`) — 100% RAM-Only:**
+  - Added a **Custom Dynamic Iris** mode inside Step 2 (**Projector Iris**) letting you pick both **Max Open** (`f/2.0, f/3.0, f/4.0, f/5.5`) and **Min Close** (`f/3.0, f/4.0, f/5.5, f/7.0`, automatically constrained narrower than Max Open) across all 10 valid permutations.
+  - Drives Titan Noir's motorized iris via RAM-only `IGmFactoryManager.setLensIrisLevel(level, 0)` (`TX 111`) — **zero NVRAM/flash wear** and automatic restoration on disable, bypass, or exit.
+  - **Full Joint Optical Calibration (`Laser × Iris × LUT = 1.0`):** Anchors peak nits, HDR dimming baseline, `ST.2084 Track` EOTF, and Anti-Clip to your chosen **Max Open** F-stop, splits dimming across the laser (`33.4%` floor) and your calibrated 150" lux iris transmission curve (`1.000, 0.769, 0.598, 0.398, 0.202` — up to **`14.8×`** physical dimming on `f/2.0 → f/7.0` before FFTB), and uses `900 ms` dark-hold dwell + instant bright-cut opening so the motor never hunts and highlights never clip.
+- **Unlocked Native Dynamic Iris:** Removed all prior Dynamic Iris caps (`floor >= 45`, `maxGain <= 4.5×`, forced `Mild / 18% / Low / +6 Toe` auto-overrides, wider hysteresis, and slower ramp) so Dynamic Iris has full user control just like fixed stops.
+- **Tests:** `305/305` desktop unit tests passing; APK signature verified; live-installed on XGIMI Titan Noir; includes `XgimiDynamicEngine-v1.15.3-Installer.zip` and `XgimiDynamicEngine-v1.15.3-Source.zip`.
 
 ## What's New (`v1.15.2`)
 
